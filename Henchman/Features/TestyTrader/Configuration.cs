@@ -24,6 +24,8 @@ public class Configuration
     public List<TradeList>                              TradeLists                    = [];
     public SessionType                                  TradeSession                  = SessionType.Boss;
     public bool                                         UseARItemSell                 = true;
+    public bool?                                        UseBossRetainers;
+    public Dictionary<ulong, ulong>                     RetainerByCharacter          = [];
 
     public TradeList? GetActivePlan() => TradeLists.FirstOrDefault(x => x.Id == SelectedTradeListId) ?? TradeLists.FirstOrDefault();
 }

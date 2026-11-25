@@ -27,6 +27,7 @@ using Underlings.Configuration;
 using Underlings.Keybinds;
 using Underlings.Modules;
 using Underlings.TaskManager;
+using Underlings.IPC.MogVault;
 using ClassJob = Lumina.Excel.Sheets.ClassJob;
 
 namespace Henchman;
@@ -66,12 +67,16 @@ public class Henchman : IDalamudPlugin
     public          Configuration Config;
     internal        MainWindow    MainWindow;
     internal        StatusHud     StatusHud;
+    internal readonly MappingTheRealmIpc Navigator;
+    internal readonly MogVaultClient Vault;
 
     public Henchman(IDalamudPluginInterface pluginInterface, ISigScanner sigScanner)
     {
         P = this;
         Svc.Init(pluginInterface);
         Chat.Init("Henchman");
+        Navigator = new MappingTheRealmIpc(pluginInterface);
+        Vault = new MogVaultClient(pluginInterface);
 
 #if LOCAL_CS
         Addresses.Register();
@@ -92,10 +97,12 @@ public class Henchman : IDalamudPlugin
         MainWindow.Dispose();
         StatusHud.Dispose();
         OnCancelled   -= Vnavmesh.StopCompletely;
+        OnCancelled   -= Navigator.Stop;
         OnTaskStarted -= OpenStatusHud;
 
 
         CancelAllTasks();
+        Vault.Dispose();
         CombatAutomation.ForceCleanup();
         Wrath.DisableWrath();
 #if PRIVATE
@@ -146,6 +153,7 @@ public class Henchman : IDalamudPlugin
         Config = PluginConfig.Init<Configuration>();
         Loc.Load(MapLanguage(Config.UILanguage));
         OnCancelled   += Vnavmesh.StopCompletely;
+        OnCancelled   += Navigator.Stop;
         OnTaskStarted += OpenStatusHud;
 
         IPCProvider.Init();
@@ -196,9 +204,24 @@ public class Henchman : IDalamudPlugin
                                         Widgets.TextColored(V2Palette.Warning, Loc.G("Splash.PositionalData"));
                                         Widgets.TextDim(Loc.G("Splash.PositionalDataBody"), true);
                                     },
-                                    null,
                                     () => StatusHud.IsOpen = !StatusHud.IsOpen,
-                                    categoryColors.ToDictionary(kv => (Enum)kv.Key, kv => kv.Value));
+                                    categoryColors.ToDictionary(kv => (Enum)kv.Key, kv => kv.Value),
+                                    changelog: [new("4.0.0.2",
+                                                    [
+                                                            "Added release notes on update, with an opt-out checkbox and plugin-icon access.",
+                                                            "Improved Retainer Vocate name editing and rejected-name errors.",
+                                                            "Polished Ocean Fishing, Into the Light, and Testy Trader layouts.",
+                                                            "Improved requirements display and status HUD failure handling.",
+                                                            "The status bar and bubble tooltip show the Henchman name.",
+                                                            "Navigation now uses MappingTheRealm for cross-zone routes and fixed destinations.",
+                                                            "Fixed On Your Mark progress for old weekly hunt bills after the weekly reset.",
+                                                            "On Your Mark crosses the Ruby Sea dome entrance only when needed and waits for the transition to finish.",
+                                                            "Hunts prefer targets already within attack range and skip pathfinding to approach them.",
+                                                            "Hunt combat checks directly below the character for landable ground and verifies a short walk to the target.",
+                                                            "Fixed hunts timing out when the dismount action landed the mount but left the character mounted.",
+                                                            "Categories open without a default feature and remember your choice until plugin reload.",
+                                                            "Testy Trader supports retainer stock through optional MogVault, trade capacity checks, and housing ward travel."
+                                                    ])]);
         StatusHud = new StatusHud(Name, () => P!.MainWindow.IsOpen = true, MainWindow.State);
 
         WindowSystem.AddWindow(MainWindow);

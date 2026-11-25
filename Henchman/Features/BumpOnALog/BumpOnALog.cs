@@ -459,23 +459,4 @@ public partial class BumpOnALog : Module
         await WaitUntilAsync(() => FireCallbackOnAddon("GrandCompanyRankUp", values: [0]), "Confirming rank up", token);
         await WaitWhileAsync(() => IsPlayerBusy, "Wait for player not busy", token);
     }
-
-    internal enum BumpOnALogMessageType : ushort
-    {
-        FirstStatus,
-        HunkMark,
-        DutyQuest,
-        GCProgress,
-        Duty
-    }
-
-    internal record BumpOnALogMessage
-    {
-        public BumpOnALogMessageType Type      { get; init; }
-        public ulong                 ContentId { get; init; }
-        public ushort                WorldId   { get; init; }
-        public List<HuntMark>?       HuntMarks { get; init; }
-        public uint                  OpenDuty  { get; init; }
-        public int                   GCRank    { get; init; }
-    }
 }

@@ -461,8 +461,7 @@ public class MultiboxServer
             Channel<string>                          RoundRobinChannel,
             Task                                     MessageHandler,
             CancellationTokenSource                  HandlerTokenSource,
-            string                                   Id,
-            PartyMemberType                          MemberType = PartyMemberType.None)
+            string                                   Id)
     {
         public Stream Pipe => Connection.Stream;
     }

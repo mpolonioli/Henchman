@@ -54,13 +54,9 @@ public class IntoTheLightUI : ModuleUI<IntoTheLight, Configuration>
     {
         configChanged = false;
 
-        Widgets.Columns(16f, (0f, () =>
-                                  {
-                                      Widgets.Banner(BannerKind.Info, T("TitleScreenNote"));
-                                      DrawCharactersCard();
-                                      Widgets.Card(null, () => configChanged |= Widgets.SwitchRow(T("NoLoginSkip"), ref Configuration.LightNoLoginSkip, T("NoLoginSkipHelp")));
-                                  }),
-                        (262f, () => Widgets.RequirementsCard(this)));
+        Widgets.Banner(BannerKind.Info, T("TitleScreenNote"));
+        DrawCharactersCard();
+        Widgets.Card(null, () => configChanged |= Widgets.SwitchRow(T("NoLoginSkip"), ref Configuration.LightNoLoginSkip, T("NoLoginSkipHelp")));
 
         if (charToDelete != null)
         {
@@ -76,21 +72,33 @@ public class IntoTheLightUI : ModuleUI<IntoTheLight, Configuration>
     {
         Widgets.Card(T("CharactersToCreate"), () =>
                                               {
-                                                  using var table = ImRaii.Table("##LightCharacterTable", 8, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp,
+                                                  (string Label, ImGuiTableColumnFlags Flags, float Width)[] columns =
+                                                  [
+                                                          ("#", ImGuiTableColumnFlags.WidthFixed, 24 * GlobalFontScale),
+                                                          (T("ColFirstName").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1.2f),
+                                                          (T("ColLastName").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1.2f),
+                                                          (T("ColDataCenter").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1f),
+                                                          (T("ColWorld").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1f),
+                                                          (T("ColClassJob").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1f),
+                                                          (T("ColPreset").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 0.8f),
+                                                          ("##actions", ImGuiTableColumnFlags.WidthFixed, ImGui.GetFrameHeight())
+                                                  ];
+                                                  using var table = ImRaii.Table("##LightCharacterTable", columns.Length, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp,
                                                                                  new Vector2(Widgets.Avail, 0));
                                                   if (!table.Success) return;
 
-                                                  ImGui.TableSetupColumn("#", ImGuiTableColumnFlags.WidthFixed, 24 * GlobalFontScale);
-                                                  ImGui.TableSetupColumn(T("ColFirstName").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1.2f);
-                                                  ImGui.TableSetupColumn(T("ColLastName").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1.2f);
-                                                  ImGui.TableSetupColumn(T("ColDataCenter").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1f);
-                                                  ImGui.TableSetupColumn(T("ColWorld").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1f);
-                                                  ImGui.TableSetupColumn(T("ColClassJob").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 1f);
-                                                  ImGui.TableSetupColumn(T("ColPreset").ToUpperInvariant(), ImGuiTableColumnFlags.WidthStretch, 0.8f);
-                                                  ImGui.TableSetupColumn("##actions", ImGuiTableColumnFlags.WidthFixed, ImGui.GetFrameHeight());
+                                                  foreach (var (label, flags, width) in columns) ImGui.TableSetupColumn(label, flags, width);
                                                   using (ImRaii.PushColor(ImGuiCol.Text, V2Palette.TextMuted))
                                                   {
-                                                      ImGui.TableHeadersRow();
+                                                      ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
+                                                      for (var column = 0; column < columns.Length; column++)
+                                                      {
+                                                          ImGui.TableSetColumnIndex(column);
+                                                          var label = columns[column].Label;
+                                                          CenterNext(ImGui.CalcTextSize(label, true).X);
+                                                          using var id = ImRaii.PushId(column);
+                                                          ImGui.TableHeader(label);
+                                                      }
                                                   }
 
                                                   for (var index = 0; index < Configuration.LightCharacters.Count; index++)
@@ -176,7 +184,14 @@ public class IntoTheLightUI : ModuleUI<IntoTheLight, Configuration>
     {
         ImGui.TableNextColumn();
         ImGui.AlignTextToFramePadding();
+        CenterNext(ImGui.CalcTextSize(text).X);
         Widgets.TextColored(color, text);
+    }
+
+    private static void CenterNext(float width)
+    {
+        var offset = (ImGui.GetContentRegionAvail().X - width) / 2f;
+        if (offset > 0) ImGui.SetCursorPosX(ImGui.GetCursorPosX() + offset);
     }
 
     private void NameCell(string name) => Cell(string.IsNullOrEmpty(name)

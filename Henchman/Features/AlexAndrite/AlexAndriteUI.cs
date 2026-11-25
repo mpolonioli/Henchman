@@ -19,7 +19,6 @@ internal class AlexAndriteUI : ModuleUI<AlexAndrite, Configuration>
     public override string Name => "Alex Andrite";
     public override Enum Category => Henchman.Category.Combat;
     public override FontAwesomeIcon Icon => FontAwesomeIcon.MapMarkedAlt;
-    public override Action Help => () => DrawRequirements(Requirements);
     public override bool LoginNeeded => false;
 
     public override string Description => "Buys Alexandrite maps with Poetics and digs them up. Can farm Poetics in duty support first.";
@@ -38,6 +37,7 @@ internal class AlexAndriteUI : ModuleUI<AlexAndrite, Configuration>
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
         (IPCNames.vnavmesh, true),
+            (IPCNames.MappingTheRealm, true),
         (IPCNames.Lifestream, true),
         (IPCNames.AutoDuty, false),
         (IPCNames.BossMod, false),
@@ -51,6 +51,10 @@ internal class AlexAndriteUI : ModuleUI<AlexAndrite, Configuration>
         if (!IsTaskRunning(Name)) Feature.RunTask();
     }
 
+    public override IReadOnlyDictionary<string, string>? RequirementNotes => Configuration.FarmPoetics
+                                                                                     ? new Dictionary<string, string> { [IPCNames.AutoDuty] = "Needed for Poetics farming" }
+                                                                                     : null;
+
     public override void Draw()
     {
         if (Svc.ClientState.IsLoggedIn && SaddlebagHelper.GetItemAmountInSaddlebag(AlexAndrite.MapItemId) < 0 && DateTime.UtcNow >= nextSaddlebagRequest && SaddlebagHelper.CanUseSaddlebag())
@@ -59,16 +63,8 @@ internal class AlexAndriteUI : ModuleUI<AlexAndrite, Configuration>
             SaddlebagHelper.RequestSaddlebag();
         }
 
-        var notes = Configuration.FarmPoetics
-                            ? new Dictionary<string, string> { [IPCNames.AutoDuty] = "Needed for Poetics farming" }
-                            : null;
-
-        Widgets.Columns(16f, (0f, () =>
-                                  {
-                                      DrawStats();
-                                      Widgets.Columns(12f, (0f, DrawForecast), (0f, DrawSettings));
-                                  }),
-                        (262f, () => Widgets.RequirementsCard(this, notes)));
+        DrawStats();
+        Widgets.Columns(12f, (0f, DrawForecast), (0f, DrawSettings));
     }
 
     private void DrawStats()

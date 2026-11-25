@@ -41,9 +41,6 @@
   "Amount": "数量",
   "Ventures": "探险",
   "AssignExplorationDescription": "持有超过两枚探险币时，派每名新雇员进行首次探险。",
-  "RetainerNames": "雇员名称",
-  "SlotsUsed": "已使用 {0}/{1} 个槽位",
-  "NamesRandom": "填满所有槽位时，名称将随机生成。",
   "RetainerDetails": "雇员详情",
   "Random": "随机"
 }

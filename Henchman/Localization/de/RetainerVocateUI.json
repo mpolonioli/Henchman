@@ -41,9 +41,6 @@
   "Amount":                     "Anzahl",
   "Ventures":                   "Unternehmungen",
   "AssignExplorationDescription": "Schickt jeden neuen Gehilfen auf seine erste Erkundung, wenn du mehr als zwei Wertmarken hast.",
-  "RetainerNames":              "Gehilfen-Namen",
-  "SlotsUsed":                  "{0} von {1} Slots belegt",
-  "NamesRandom":                "Namen sind zufällig, solange alle Slots gefüllt werden.",
   "RetainerDetails":            "Gehilfen-Details",
   "Random":                     "Zufällig"
 }

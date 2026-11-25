@@ -5,6 +5,7 @@ using Dalamud.Interface.Utility.Raii;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.System.Framework;
 using Henchman.Data;
+using Henchman.Features.IntoTheLight;
 using Lumina.Excel.Sheets;
 using Underlings.Keybinds;
 using Underlings.Modules;
@@ -29,7 +30,6 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
     public override Action Help => () =>
                                    {
                                        ImGui.Text(T("HelpText"));
-                                       DrawRequirements(Requirements);
                                    };
 
     public override bool LoginNeeded => true;
@@ -75,7 +75,7 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
             (IPCNames.vnavmesh, true),
-            (IPCNames.Lifestream, true),
+            (IPCNames.MappingTheRealm, true),
             (IPCNames.Questionable, true)
     ];
 
@@ -100,7 +100,6 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
             width => Widgets.Card(T("Ventures"), DrawVentures, width)
         ]);
 
-        DrawNamesCard();
         if (!Configuration.UseMaxRetainerAmount) DrawDetailsCard();
 
         if (configChanged) SaveConfig(Configuration);
@@ -183,40 +182,21 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
 
     private void DrawVentures() => configChanged |= Widgets.SwitchRow(T("AssignExploration"), ref Configuration.SendOnFirstExploration, T("AssignExplorationDescription"));
 
-    private void DrawNamesCard()
-    {
-        var slots = Configuration.RetainerCharacters.Length;
-        var used = Configuration.UseMaxRetainerAmount
-                           ? slots
-                           : Configuration.RetainerAmount + 1;
-
-        Widgets.Card(T("RetainerNames"), () =>
-                                         {
-                                             if (Configuration.UseMaxRetainerAmount) Widgets.TextMuted(T("NamesRandom"), true);
-                                             Widgets.Grid(5, 8f, Enumerable.Range(0, slots)
-                                                                           .Select<int, Action<float>>(index => width => DrawNameSlot(index, width))
-                                                                           .ToList());
-                                         }, 0f, () => Widgets.TextMuted(string.Format(T("SlotsUsed"), used, slots)));
-    }
-
-    private void DrawNameSlot(int index, float width)
+    private void DrawNameInput(int index)
     {
         var retainer = Configuration.RetainerCharacters[index];
-        using (Widgets.Disabled(Configuration.UseMaxRetainerAmount || index > Configuration.RetainerAmount))
-        {
-            var oldName = retainer.Name;
-            ImGui.SetNextItemWidth(width);
-            if (ImGui.InputTextWithHint($"##newFirstName{index}", T("Random"), ref retainer.Name, 20))
-            {
-                var duplicate = Configuration.RetainerCharacters
-                                             .Where((name, idx) => idx != index)
-                                             .Any(name => name.Name == Configuration.RetainerCharacters[index].Name);
-                if (duplicate)
-                    retainer.Name = oldName;
-                else
-                    configChanged = true;
-            }
-        }
+        var oldName  = retainer.Name;
+        ImGui.SetNextItemWidth(-1);
+        if (!ImGui.InputTextWithHint($"##newFirstName{index}", T("Random"), ref retainer.Name, 20)) return;
+
+        retainer.Name = RetainerCharacter.NormalizeName(retainer.Name);
+        var duplicate = retainer.Name.Length > 0 && Configuration.RetainerCharacters
+                                                                 .Where((_, idx) => idx != index)
+                                                                 .Any(other => other.Name == retainer.Name);
+        if (duplicate)
+            retainer.Name = oldName;
+        else
+            configChanged = true;
     }
 
     private void DrawDetailsCard()
@@ -247,11 +227,7 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
                                                    ImGui.AlignTextToFramePadding();
                                                    Widgets.TextMuted((index + 1).ToString());
                                                    ImGui.TableNextColumn();
-                                                   ImGui.AlignTextToFramePadding();
-                                                   if (string.IsNullOrEmpty(retainer.Name))
-                                                       Widgets.TextMuted(T("Random"));
-                                                   else
-                                                       ImGui.TextUnformatted(retainer.Name);
+                                                   DrawNameInput(index);
                                                    ImGui.TableNextColumn();
                                                    ImGui.SetNextItemWidth(-1);
                                                    configChanged |= EnumCombo($"##retainerRace{index}", ref retainer.Race);

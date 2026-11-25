@@ -53,8 +53,6 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
                                        Text(ImGuiColors.HealerGreen, T("ColorGreen"));
                                        ImGui.SameLine(90 * GlobalFontScale);
                                        ImGui.Text(T("ColorGreenDesc"));
-
-                                       DrawRequirements(Requirements);
                                    };
 
     public override                 bool          LoginNeeded   => true;
@@ -63,6 +61,7 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
             (IPCNames.vnavmesh, true),
+            (IPCNames.MappingTheRealm, true),
             (IPCNames.Lifestream, true),
             (IPCNames.BossMod, false),
             (IPCNames.Wrath, false),
@@ -88,11 +87,7 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
                                       DrawExpansionPicker();
                                       DrawBills();
                                   }),
-                        (262f, () =>
-                               {
-                                   Widgets.RequirementsCard(this);
-                                   DrawSettings();
-                               }));
+                        (262f, DrawSettings));
     }
 
     private void DrawExpansionPicker()

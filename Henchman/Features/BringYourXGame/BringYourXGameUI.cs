@@ -84,12 +84,12 @@ public class BringYourXGameUI : ModuleUI<BringYourXGame, Configuration>
     public override Action Help => () =>
                                    {
                                        ImGui.Text(T("HelpText"));
-                                       DrawRequirements(Requirements);
                                    };
 
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
             (IPCNames.vnavmesh, true),
+            (IPCNames.MappingTheRealm, true),
             (IPCNames.Lifestream, true),
             (IPCNames.BossMod, false),
             (IPCNames.Wrath, false),
@@ -145,7 +145,7 @@ public class BringYourXGameUI : ModuleUI<BringYourXGame, Configuration>
     private void DrawA()
     {
         var configChanged = false;
-        var rowH          = ImGui.GetTextLineHeight() + 20 * GlobalFontScale;
+        var rowH          = ImGui.GetTextLineHeight() + 16 * GlobalFontScale;
         var expansions = TerritoryGroupedByExpansionAndZone.Keys
                                                            .Select(x => (x, Svc.Data.GetExcelSheet<ExVersion>()
                                                                                .GetRow(x)

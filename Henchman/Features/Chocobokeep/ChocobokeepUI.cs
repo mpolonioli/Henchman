@@ -24,7 +24,6 @@ internal class ChocobokeepUI : ModuleUI
     public override Action Help => () =>
                                    {
                                        ImGui.Text(T("HelpText"));
-                                       DrawRequirements(Requirements);
                                    };
 
     public override bool LoginNeeded => false;
@@ -39,7 +38,7 @@ internal class ChocobokeepUI : ModuleUI
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
             (IPCNames.vnavmesh, true),
-            (IPCNames.Lifestream, true)
+            (IPCNames.MappingTheRealm, true)
     ];
 
     public override ModuleAction PrimaryAction => new(Loc.G("UI.V2.Start", "Start"), StartTask, "Chocobokeep - Start");
@@ -55,12 +54,8 @@ internal class ChocobokeepUI : ModuleUI
 
     public override void Draw()
     {
-        Widgets.Columns(16f, (0f, () =>
-                                  {
-                                      DrawProgressCard();
-                                      DrawStandsCard();
-                                  }),
-                        (262f, () => Widgets.RequirementsCard(this)));
+        DrawProgressCard();
+        DrawStandsCard();
     }
 
     private (int Unlocked, int Total) Progress() => (feature.keeps.Count(k => IsUnlocked(k.ChocoboTaxiStandId)), feature.keeps.Count);

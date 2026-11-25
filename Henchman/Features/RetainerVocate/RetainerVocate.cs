@@ -9,6 +9,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.System.Framework;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Henchman.Data;
+using Henchman.Features.IntoTheLight;
 using Henchman.Helpers;
 using Henchman.Models;
 using Lumina.Excel.Sheets;
@@ -89,16 +90,8 @@ public class RetainerVocate : Module
             maxRetainerEntitlement = RetainerManager.Instance()->MaxRetainerEntitlement;
         }
 
-        if (Player.TerritoryId != retainerVocateData.TerritoryId)
-
-        {
-            await TeleportTo(retainerVocateData.AetheryteTerritoryId, retainerVocateData.TerritoryId, retainerVocateData.AetheryteId, token);
-
-            if (retainerVocateData.ZoneTransitionPosition != null)
-                await MoveToNextZone(retainerVocateData.ZoneTransitionPosition.Value, retainerVocateData.TerritoryId, token);
-        }
-
-        if (Player.DistanceTo(retainerVocateData.InteractablePosition) > 5f) await MoveToStationaryObject(retainerVocateData.InteractablePosition, retainerVocateData.BaseId, token: token);
+        if (Player.TerritoryId != retainerVocateData.TerritoryId || Player.DistanceTo(retainerVocateData.InteractablePosition) > 5f)
+            await P!.Navigator.PathToInteractableAsync(retainerVocateData.TerritoryId, retainerVocateData.InteractablePosition, retainerVocateData.BaseId, token);
 
         if (maxRetainerEntitlement == 0)
         {
@@ -224,12 +217,7 @@ public class RetainerVocate : Module
     {
         using var scope      = new TaskDescriptionScope("Go to Vendor");
         var       vendorData = VendorData(retainerClassId);
-        await TeleportTo(vendorData.AetheryteTerritoryId, vendorData.TerritoryId, vendorData.AetheryteId, token);
-
-        if (vendorData.ZoneTransitionPosition != null && Player.TerritoryId != vendorData.TerritoryId)
-            await MoveToNextZone(vendorData.ZoneTransitionPosition.Value, vendorData.TerritoryId, token);
-
-        await MoveToStationaryObject(vendorData.InteractablePosition, vendorData.BaseId, token: token);
+        await P!.Navigator.PathToInteractableAsync(vendorData.TerritoryId, vendorData.InteractablePosition, vendorData.BaseId, token);
     }
 
     private async Task PurchaseStarterGear(uint retainerAmount, uint retainerClassId, CancellationToken token = default)
@@ -370,10 +358,9 @@ public class RetainerVocate : Module
 
     private async Task MoveAndInteractWithClosestSummoningBell(CancellationToken token = default)
     {
-        await WaitUntilAsync(() => PathfindAndMoveToBell(token), "Pathfind to Bell", token);
-        UseSprint();
-        await WaitUntilAsync(() => IsPlayerInObjectRange3D(GetNearestSummoningBell()!, 2f), "Check for distance", token);
-        Vnavmesh.StopCompletely();
+        var bell = GetNearestSummoningBell();
+        ErrorThrowIf(bell == null, "Summoning Bell not found");
+        await P!.Navigator.PathToInteractableAsync(Player.TerritoryId, bell!.Position, bell.BaseId, token);
         await WaitUntilAsync(InteractWithSummoningBell, "Interact with Summoning Bell", token);
     }
 
@@ -491,8 +478,16 @@ public class RetainerVocate : Module
         }
         else
         {
-            await WaitUntilAsync(() => InputRetainerName(name, token), "InputString RetainerName", token);
-            await WaitUntilAsync(() => RegexYesNo(true, Lang.SelectStringHireTheServicesRetainer), "SelectYesNo HireTheServices", token);
+            var retainerName = RetainerCharacter.NormalizeName(name);
+            await WaitUntilAsync(() => InputRetainerName(retainerName, token), "InputString RetainerName", token);
+            try
+            {
+                await WaitUntilAsync(() => RegexYesNo(true, Lang.SelectStringHireTheServicesRetainer), "SelectYesNo HireTheServices", token, TimeSpan.FromSeconds(10));
+            }
+            catch (TimeoutException)
+            {
+                ErrorThrow($"The game rejected the retainer name \"{retainerName}\". It may be in use or not allowed. Change it and restart.");
+            }
         }
     }
 
@@ -604,20 +599,6 @@ public class RetainerVocate : Module
                 TaskLog.Debug("Close Retainer Character window");
                 return true;
             }
-        }
-
-        await Task.Delay(GeneralDelayMs * 2, token);
-        return false;
-    }
-
-    private async Task<bool> PathfindAndMoveToBell(CancellationToken token = default)
-    {
-        var bell = GetNearestSummoningBell();
-        ErrorThrowIf(bell == null, "Summoning Bell not found");
-        if (bell != null)
-        {
-            Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(bell.Position, false);
-            return true;
         }
 
         await Task.Delay(GeneralDelayMs * 2, token);

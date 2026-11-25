@@ -6,6 +6,10 @@ public class TradeEntry
     public bool      Enabled;
     public uint      Id;
     public TradeMode Mode;
+    public bool      UseRetainer;
+#if PRIVATE
+    public Dictionary<string, int> BatchQuantities = [];
+#endif
 }
 
 public enum TradeMode

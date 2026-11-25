@@ -41,9 +41,6 @@
   "Amount":                     "人数",
   "Ventures":                   "ベンチャー",
   "AssignExplorationDescription": "ベンチャースクリップが3枚以上あれば、新しいリテイナーを最初の探索に出します。",
-  "RetainerNames":              "リテイナー名",
-  "SlotsUsed":                  "枠 {0}/{1} 使用中",
-  "NamesRandom":                "全枠を埋める場合、名前はランダムになります。",
   "RetainerDetails":            "リテイナー詳細",
   "Random":                     "ランダム"
 }

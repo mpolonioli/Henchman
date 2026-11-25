@@ -6,7 +6,8 @@ public enum CommandType : ushort
     RPC,
     ServerRequest,
     RoundRobinResponse,
-    Feature
+    Feature,
+    BuyerBatch
 }
 
 public enum RoundRobinResponse : ushort

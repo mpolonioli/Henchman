@@ -47,19 +47,7 @@ internal static class CombatTasks
                         break;
                     }
 
-                    var closestAetheryte = GetAetheryte(mark.TerritoryId, mark.Positions);
-                    if (closestAetheryte == 0)
-                    {
-                        FullError($"HuntMark {mark.Name} has no reachable Aetheryte in territory {mark.TerritoryId}!");
-                        break;
-                    }
-
-                    var aetherytePosition = GetAetherytePosition(closestAetheryte)
-                           .ToVector2();
-                    var markPosition = mark.Positions
-                                           .OrderBy(p => Vector2.DistanceSquared(p.ToVector2(), aetherytePosition))
-                                           .First();
-                    await HandleTeleportDetour(closestAetheryte, mark.TerritoryId, markPosition, token);
+                    await TravelToTerritory(mark.TerritoryId, mark.Positions[0], token);
                 }
 
                 await CheckChocobo(token);
@@ -78,27 +66,8 @@ internal static class CombatTasks
                                 var markPosition = distanceOrderedPositions[i];
                                 TaskLog.Debug($"Trying position {i + 1}/{distanceOrderedPositions.Count} for {mark.Name}");
 
-                                // TODO: Remove once MappingTheRealm is done. This is a reroute to properly get inside the underwater dome.
                                 if (Player.TerritoryId == 613)
-                                {
-                                    if (markPosition.ToVector2()
-                                                    .IsWithinRadius(new Vector2(175f, 223f)))
-                                    {
-                                        await MoveToArea(new Vector3(198.923f, -161.5932f, 115.7771f), 0.6f, token);
-                                        //await MoveToNextZone(new Vector3(198.923f, -161.5932f, 115.7771f), Player.TerritoryId, token);
-                                        await WaitUntilAsync(() => IsScreenAndPlayerReady(), "Waiting for Area transistion", token);
-                                    }
-                                    else
-                                    {
-                                        if (Player.Position.ToVector2()
-                                                  .IsWithinRadius(new Vector2(175f, 223f)))
-                                        {
-                                            await MoveToArea(new Vector3(201f, -162f, 118f), 0.6f, token);
-                                            //await MoveToNextZone(new Vector3(201f, -162f, 118f), Player.TerritoryId, token);
-                                            await WaitUntilAsync(() => IsScreenAndPlayerReady(), "Waiting for Area transistion", token);
-                                        }
-                                    }
-                                }
+                                    await CrossRubySeaDomeIfNeeded(markPosition, token);
                                 else if (Player.TerritoryId == 138 && !Player.CanFly)
                                 {
                                     if (markPosition.ToVector2()
@@ -129,7 +98,8 @@ internal static class CombatTasks
                                     }
                                 }
 
-                                if (Vnavmesh.QueryMeshPointOnFloor.Invoke(markPosition with { Y = markPosition.Y + 5 }, false, 0.05f) is { } landablePosition)
+                                if (Vnavmesh.QueryMeshPointOnFloor.Invoke(markPosition with { Y = markPosition.Y + 5 }, false, 0.05f) is { } landablePosition &&
+                                    MathF.Abs(landablePosition.Y - markPosition.Y) <= 5f)
                                     await MoveToArea(landablePosition, token);
                                 else
                                     await MoveToArea(markPosition, token);
@@ -159,7 +129,8 @@ internal static class CombatTasks
                     }
                     else if (mark.Positions.Count > 0)
                     {
-                        if (!await RoamUntilTargetNearby(mark.Positions, mark.BNpcNameRowId, gotKilledWhileDetour, C.DetourForARanks, token: token))
+                        if (!await RoamUntilTargetNearby(mark.Positions, mark.BNpcNameRowId, gotKilledWhileDetour, C.DetourForARanks,
+                                                         $"Searching for B-rank {mark.Name}", token: token))
                         {
                             gotKilledWhileDetour = true;
                             retries++;
@@ -182,7 +153,8 @@ internal static class CombatTasks
                         fatePosition = FateManager.Instance()->GetFateById((ushort)mark.FateId)->Location;
                     }
 
-                    if (Vnavmesh.QueryMeshPointOnFloor.Invoke(fatePosition with { Y = fatePosition.Y + 20 }, false, 0.05f) is { } landableFatePosition)
+                    if (Vnavmesh.QueryMeshPointOnFloor.Invoke(fatePosition with { Y = fatePosition.Y + 20 }, false, 0.05f) is { } landableFatePosition &&
+                        MathF.Abs(landableFatePosition.Y - fatePosition.Y) <= 5f)
                         await MoveToArea(landableFatePosition, token);
                     else
                         await MoveToArea(fatePosition, token);
@@ -199,6 +171,49 @@ internal static class CombatTasks
 
             mark.IsCurrentTarget = false;
         }
+    }
+
+    private static async Task CrossRubySeaDomeIfNeeded(Vector3 markPosition, CancellationToken token)
+    {
+        var domeCenter = new Vector2(175f, 223f);
+        var enter = markPosition.ToVector2().IsWithinRadius(domeCenter);
+        var outside = new Vector3(197.9f, -158.1f, 112.1f);
+        var inside = new Vector3(208.11f, -165.49438f, 126.788f);
+
+        bool IsTransitioning() => Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51];
+
+        bool IsInside()
+        {
+            var position = Player.Position;
+            // shortcut: dome and tunnel bounds are approximate, use a subarea ID if one is verified.
+            return !Svc.Condition[ConditionFlag.Diving] && position.Y < -140f && position.Z >= 118f &&
+                   position.ToVector2().IsWithinRadius(domeCenter, 115f);
+        }
+
+        var transitionTimeout = TimeSpan.FromSeconds(20);
+        await WaitUntilAsync(() => !IsTransitioning() && Player.Available, "Wait for Ruby Sea area to settle", token, transitionTimeout);
+        if (IsInside() == enter) return;
+
+        using var scope = new TaskDescriptionScope(enter ? "Enter the Ruby Sea dome" : "Leave the Ruby Sea dome");
+        await MoveToArea(enter ? outside : inside, 1f, token);
+        await Vnavmesh.WaitForMovementStopAsync(token);
+        token.ThrowIfCancellationRequested();
+
+        List<Vector3> crossing = enter
+                ? [new(198.923f, -161.5932f, 115.7771f), inside]
+                : [new(203.9f, -160.1f, 121.9f), new(201f, -162f, 118f), outside];
+        try
+        {
+            Vnavmesh.PathMoveTo.Invoke(crossing, Svc.Condition[ConditionFlag.Diving] || (Player.Mounted && Player.CanFly));
+            await WaitUntilAsync(IsTransitioning, "Wait for Ruby Sea dome crossing", token, TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            await Vnavmesh.StopMovementAsync();
+        }
+
+        await WaitUntilAsync(() => !IsTransitioning() && IsScreenAndPlayerReady() && IsInside() == enter && Vnavmesh.NavIsReady.Invoke(),
+                             "Wait for Ruby Sea dome transition to finish", token, transitionTimeout);
     }
 
     public static async Task ProcessDutyMarks(List<HuntMark> huntMarks, CancellationToken token = default)
@@ -384,10 +399,10 @@ internal static class CombatTasks
         var       mobName    = mob.Name.TextValue;
         using var scope      = new TaskDescriptionScope($"Killing Mob: {mobName}");
 
-        if (Player.DistanceTo(mob.Position) >= C.MinMountDistance)
+        if (Player.DistanceTo(mob.Position) >= C.MinMountDistance && !mob.IsInAttackRange())
             await Mount(token);
         if (!await MoveToMovingObject(mob, recheckPosition: true, token: token)) return false;
-        await Dismount(token);
+        await DismountNearTarget(mob, token);
         Svc.Targets.Target = mob;
         using var automation = CombatAutomation.Acquire(C.AutoRotationPlugin);
         TaskLog.Debug($"Targeted Hunt Mark: {mobName} ({mob.Position})");
@@ -403,8 +418,6 @@ internal static class CombatTasks
 
         if (isCountedHuntMark && huntMark != null)
         {
-            // TODO: There is still a bug that if you have an old hunt bill (maybe only elite) and only finish that one,
-            // that it won't register the kill as the game will just update internally to the new bill... and there the mark kills will be at 0 again... (╯°□°)╯︵ ┻━┻
             Log.Information("Wait for registered kill or unconscious");
             while (openKills ==
                    (isHuntLog
@@ -490,7 +503,7 @@ internal static class CombatTasks
                     if (hater.IsDead) continue;
                     Svc.Targets.Target = hater;
                     if (!await MoveToMovingObject(hater, recheckPosition: true, token: token)) return (killedRegistered, true);
-                    await Dismount(token);
+                    await DismountNearTarget(hater, token);
                     using var automation = CombatAutomation.Acquire(C.AutoRotationPlugin);
                     if (!await IsTargetDead(hater, token)) return (killedRegistered, true);
                 }
@@ -524,7 +537,7 @@ internal static class CombatTasks
             if (hater.IsDead) continue;
             Svc.Targets.Target = hater;
             if (!await MoveToMovingObject(hater, recheckPosition: true, token: token)) return (killedRegistered, true);
-            await Dismount(token);
+            await DismountNearTarget(hater, token);
             using var automation = CombatAutomation.Acquire(C.AutoRotationPlugin);
             if (!await IsTargetDead(hater, token)) return (killedRegistered, true);
             await Task.Delay(GeneralDelayMs * 2, token);

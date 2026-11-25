@@ -41,9 +41,6 @@
   "Amount":                     "Nombre",
   "Ventures":                   "Tâches",
   "AssignExplorationDescription": "Envoie chaque nouvelle servante en première exploration si vous avez plus de deux jetons de tâche.",
-  "RetainerNames":              "Noms des servantes",
-  "SlotsUsed":                  "{0} sur {1} emplacements utilisés",
-  "NamesRandom":                "Les noms sont aléatoires si tous les emplacements sont remplis.",
   "RetainerDetails":            "Détails des servantes",
   "Random":                     "Aléatoire"
 }

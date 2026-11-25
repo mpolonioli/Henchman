@@ -2,6 +2,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Conditions;
+using FFXIVClientStructs.FFXIV.Client.Game;
 using Henchman.Data;
 using Henchman.Generated;
 using Henchman.Multiboxing.Command;
@@ -16,28 +17,18 @@ namespace Henchman.Features.TestyTrader;
 public partial class TestyTrader
 {
     internal static Dictionary<uint, int> ServerSideInventory = [];
+    internal static Dictionary<uint, uint> ServerSideExactInventory = [];
     internal static int                   ServerSideGil;
     internal static Dictionary<uint, int> ServerSideTradingLog = [];
     internal static uint                  charsTraded;
 
-    private readonly List<uint> accessibleTerritories = Svc.Data.GetExcelSheet<TerritoryType>()
-                                                           .Where(x => Svc.Data.GetExcelSheet<Aetheryte>()
-                                                                          .Any(y => y.Territory.RowId == x.RowId && y.Order > 0))
-                                                           .Select(x => x.RowId)
-                                                           .ToList();
-
     private Task? itemSellTask;
+    private readonly Dictionary<uint, uint> receivedForStorage = [];
 
     internal MultiboxServer server;
 
     internal async Task Server(CancellationToken token = default)
     {
-        if (!accessibleTerritories.Contains(Player.TerritoryId))
-        {
-            FullWarning("You can not start your boss in a territory that isn't accessible through an aetheryte!");
-            return;
-        }
-
         var listener = TransportFactory.CreateServerListener("TestyTrader", 8);
 
         server = new MultiboxServer(
@@ -72,6 +63,8 @@ public partial class TestyTrader
     {
         using var              scope   = new TaskDescriptionScope("Boss Trade Session");
         Dictionary<uint, uint> askDict = [];
+        Dictionary<uint, uint> offerDict = [];
+        string? tradingWorld = null;
 
         var statusMessage = new TestyTraderMessage
                             {
@@ -103,6 +96,11 @@ public partial class TestyTrader
                             }
 
                             askDict = responseData.TradeList;
+                            offerDict = responseData.OfferList;
+                            tradingWorld = responseData.TradingWorld;
+                            var useRetainers = Configuration!.UseBossRetainers == true;
+                            ProcessAskDict(ref askDict, includeRetainers: useRetainers);
+                            await RetainerStorage.PrepareAsync(askDict, offerDict, receivedForStorage, Configuration!, token, useRetainers: useRetainers);
                             ProcessAskDict(ref askDict);
                             var tradeDone = askDict.Count == 0;
 
@@ -116,22 +114,38 @@ public partial class TestyTrader
                                 return;
                             }
 
-                            if (Configuration!.MoveBossToHenchman && responseData.TradingWorld != null && !responseData.TradingWorld.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase))
+                            await MessageHandler.WriteMessageAsync(client.Pipe, CommandType.Feature,
+                                new TestyTraderMessage { Type = TestyTraderMessageType.TradeProposal, TradeList = askDict }.ToJson(), token);
+                            break;
+                        }
+                        case TestyTraderMessageType.Prepared:
+                        {
+                            if (Configuration!.MoveBossToHenchman && tradingWorld != null && !tradingWorld.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase))
                             {
-                                var currentPositon   = Player.Position;
-                                var closestAetheryte = GetAetheryte(Player.TerritoryId, Player.Position);
-                                Lifestream.ChangeWorld.Invoke(responseData.TradingWorld);
+                                var currentPosition = Player.Position;
+                                var currentTerritory = Player.TerritoryId;
+                                var currentWard = GetOutdoorHousingWard(currentTerritory);
+                                Lifestream.ChangeWorld.Invoke(tradingWorld);
                                 await WaitWhileAsync(() => Lifestream.IsBusy.Invoke(), "Waiting for world change", token);
-                                await TeleportTo(closestAetheryte, token);
-                                await MoveTo(currentPositon, true, token);
+                                if (currentWard > 0)
+                                    await P!.Navigator.PathToHousingAsync(currentTerritory, currentPosition, currentWard, token);
+                                else
+                                    await P!.Navigator.PathToAsync(currentTerritory, currentPosition, token);
                                 await Dismount(token);
                             }
 
-                            await MessageHandler.WriteMessageAsync(client.Pipe, CommandType.RPC, CommandEnvelope.Create(nameof(CommandKey.MovementRPC_GoToPlayer), [Player.TerritoryId, Player.Position, Player.CurrentWorldName, Player.CID]), token);
+                            var ward = GetOutdoorHousingWard(Player.TerritoryId);
+                            var destination = ward > 0
+                                                      ? CommandEnvelope.Create(nameof(CommandKey.MovementRPC_GoToTradePlayerHousing), [Player.TerritoryId, Player.Position, Player.CurrentWorldName, Player.CID, ward])
+                                                      : CommandEnvelope.Create(nameof(CommandKey.MovementRPC_GoToPlayer), [Player.TerritoryId, Player.Position, Player.CurrentWorldName, Player.CID]);
+                            await MessageHandler.WriteMessageAsync(client.Pipe, CommandType.RPC, destination, token);
                             break;
                         }
                         case TestyTraderMessageType.Arrived:
                         {
+                            var useRetainers = Configuration!.UseBossRetainers == true;
+                            RetainerStorage.CheckCapacity(offerDict, Configuration!, useRetainers: useRetainers);
+                            RetainerStorage.CheckStock(askDict, Configuration!, useRetainers: useRetainers);
                             var  clientEntityId = responseData.EntityID;
                             uint entityId;
                             unsafe
@@ -146,7 +160,7 @@ public partial class TestyTrader
                                                };
                             await MessageHandler.WriteMessageAsync(client.Pipe, CommandType.Feature, readyMessage.ToJson(), token);
 
-                            await ProcessServerTrade(client, clientEntityId, askDict, token);
+                            await ProcessServerTrade(client, clientEntityId, askDict, receivedForStorage, token);
                             await MessageHandler.WriteMessageAsync(client.Pipe, CommandType.Feature, new TestyTraderMessage
                                                                                                      {
                                                                                                              Type = TestyTraderMessageType.ServerStatusCheck,
@@ -167,6 +181,17 @@ public partial class TestyTrader
         }
     }
 
+    internal static unsafe int GetOutdoorHousingWard(uint territoryId)
+    {
+        // Match the outdoor districts supported by MTR's PathToHousing route.
+        if (territoryId is not (339 or 340 or 341 or 641 or 979)) return 0;
+        var housing = HousingManager.Instance();
+        var ward = housing == null ? -1 : housing->GetCurrentWard();
+        if (ward is < 0 or >= 30)
+            throw new InvalidOperationException($"Could not determine the current housing ward in territory {territoryId}.");
+        return ward + 1;
+    }
+
     private static async Task TryRunAutoRetainerItemSell(CancellationToken token = default)
     {
         if (SubscriptionManager.IsInitialized(IPCNames.AutoRetainer))
@@ -179,7 +204,7 @@ public partial class TestyTrader
         TaskLog.Verbose("AutoRetainer ItemSell failed or is unavailable. Skipping item sell.");
     }
 
-    internal static async Task ProcessServerTrade(MultiboxServer.ClientSession client, ulong henchmanEID, Dictionary<uint, uint> askDict, CancellationToken token = default)
+    internal static async Task ProcessServerTrade(MultiboxServer.ClientSession client, ulong henchmanEID, Dictionary<uint, uint> askDict, Dictionary<uint, uint> receipts, CancellationToken token = default)
     {
         using var scope = new TaskDescriptionScope("Processing Boss Trade");
 
@@ -215,6 +240,7 @@ public partial class TestyTrader
                             await WaitUntilAsync(() => RegexYesNo(true, Lang.TradeText), "Confirm Trade", token);
                             await WaitUntilAsync(() => !Svc.Condition[ConditionFlag.TradeOpen], "Waiting for Trade to close", token);
                             TestyTraderTasks.CalculateInventoryDifference(ServerSideInventory, ServerSideTradingLog, ServerSideGil, Configuration!.IncludeArmory);
+                            TestyTraderTasks.RecordReceipts(receipts, ServerSideExactInventory, ServerSideGil);
                             continue;
                         case TestyTraderMessageType.ClientFinished:
                             charsTraded++;
@@ -222,6 +248,7 @@ public partial class TestyTrader
                     }
 
                     ServerSideInventory = TestyTraderTasks.GetCurrentInventory(Configuration.IncludeArmory);
+                    ServerSideExactInventory = TestyTraderTasks.GetCurrentInventoryExact();
                     ServerSideGil       = InventoryHelper.GetInventoryItemCount(1);
                     await WaitUntilAsync(() => Svc.Condition[ConditionFlag.TradeOpen] && TestyTraderTasks.CheckForTradePartner(henchmanEID), "Waiting for correct trade partner", token);
                     await Task.Delay(2 * GeneralDelayMs, token);
@@ -237,7 +264,7 @@ public partial class TestyTrader
         }
     }
 
-    internal static void ProcessAskDict(ref Dictionary<uint, uint> askDict)
+    internal static void ProcessAskDict(ref Dictionary<uint, uint> askDict, bool includeRetainers = false)
     {
         var keysToRemove = new List<uint>();
 
@@ -246,6 +273,11 @@ public partial class TestyTrader
             var (isHq, baseId) = (kvp.Key >= 1_000_000, kvp.Key % 1_000_000);
             var requestedAmount = kvp.Value;
             var currentAmount   = (uint)InventoryHelper.GetInventoryItemCount(baseId, isHq, Configuration!.IncludeArmory);
+            if (includeRetainers && RetainerStorage.Available && Configuration!.GetActivePlan()?.Entries.Any(x => x.Enabled && x.Id == kvp.Key && x.UseRetainer) == true)
+            {
+                currentAmount = RetainerStorage.LiveCount(kvp.Key);
+                currentAmount += (uint)Math.Min(uint.MaxValue - currentAmount, RetainerStorage.StoredCount(kvp.Key));
+            }
 
             if (currentAmount == 0)
                 keysToRemove.Add(kvp.Key);

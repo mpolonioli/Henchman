@@ -274,14 +274,7 @@ internal class AlexAndrite : Module
     {
         ErrorThrowIf(GetPoetics() < MapCost, "Need at least 75 poetics to buy a Mysterious Map.");
         var poetics = GetPoetics();
-        if (Player.TerritoryId != 156)
-        {
-            var aetheryte = GetAetheryte(156, MapNpcPosition);
-            ErrorThrowIf(aetheryte == 0 || !IsAetheryteUnlocked(aetheryte), "No unlocked aetheryte for the map NPC.");
-            await TeleportTo(aetheryte, token);
-        }
-
-        await MoveToStationaryObject(MapNpcPosition, 1008119, true, token: token);
+        await P!.Navigator.PathToInteractableAsync(156, MapNpcPosition, 1008119, token);
         await Dismount(token);
         ErrorThrowIf(GetPoetics() < MapCost, "Need at least 75 poetics to buy a Mysterious Map.");
         await InteractWithByBaseId(1008119, token);
@@ -348,14 +341,7 @@ internal class AlexAndrite : Module
         ErrorThrowIf(rank == 0, "No deciphered map is active.");
         var location = Svc.Data.GetSubrowExcelSheet<TreasureSpot>().GetSubrow(rank, spot).Location.Value;
         var position = new Vector3(location.X, location.Y, location.Z);
-        if (Player.TerritoryId != location.Territory.RowId)
-        {
-            var aetheryte = GetAetheryte(location.Territory.RowId, position);
-            ErrorThrowIf(aetheryte == 0 || !IsAetheryteUnlocked(aetheryte), "No unlocked aetheryte for the treasure.");
-            await TeleportTo(aetheryte, token);
-        }
-
-        await MoveTo(position, true, token);
+        await P!.Navigator.PathToAsync(location.Territory.RowId, position, token);
         await Dismount(token);
         unsafe { ErrorThrowIf(!ActionManager.Instance()->UseAction(ActionType.Action, 1695), "Could not use Dig."); }
         await WaitUntilAsync(HasTreasure, "Wait for treasure", token, TimeSpan.FromSeconds(15));
@@ -426,8 +412,20 @@ internal class AlexAndrite : Module
         if (Player.DistanceTo(treasurePosition) < 2f) return;
         var chest = Svc.Objects.SearchByEntityId(entityId);
         ErrorThrowIf(chest == null, "Treasure chest disappeared before interaction.");
+        if (chest!.BaseId != 0 && Svc.Objects.Count(x => x.IsTargetable && x.BaseId == chest.BaseId) == 1)
+        {
+            await P!.Navigator.PathToInteractableAsync(Player.TerritoryId, chest.Position, chest.BaseId, token);
+            chest = Svc.Objects.SearchByEntityId(entityId);
+            unsafe
+            {
+                if (chest is { IsTargetable: true } && chest.IsValid() &&
+                    EventFramework.Instance()->CheckInteractRange(Player.GameObject, chest.Struct(), 1, false))
+                    return;
+            }
+        }
+        ErrorThrowIf(chest == null, "Treasure chest disappeared before interaction.");
         ErrorThrowIf(!await MoveToMovingObject(chest!, distance: 2f, token: token), "Could not reach treasure chest.");
-        Underlings.IPC.Vnavmesh.StopCompletely();
+        await Underlings.IPC.Vnavmesh.StopMovementAsync();
     }
 
     private static unsafe bool IsTreasureTargetable(uint entityId) => EventObjectManager.Instance()->EventObjects.ToArray()

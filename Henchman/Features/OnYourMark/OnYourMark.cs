@@ -86,9 +86,12 @@ public class OnYourMark : Module
                 }
 
                 bool isMarkBillObtained;
+                int  obtainedOrderRowId = 0;
                 unsafe
                 {
                     isMarkBillObtained = MobHunt.Instance()->IsMarkBillObtained((int)currentMobHuntType.RowId);
+                    if (isMarkBillObtained)
+                        obtainedOrderRowId = MobHunt.Instance()->GetObtainedHuntOrderRowId((byte)currentMobHuntType.RowId);
                 }
 
                 TaskLog.Verbose($"Obtained {currentMobHuntType.RowId}: {isMarkBillObtained}");
@@ -123,9 +126,10 @@ public class OnYourMark : Module
                         TaskLog.Verbose($"Mob: {mob.Target.Value.Name.Value.RowId} {mob.Target.Value.Name.Value.Singular.ExtractText()}");
                         if (GetHuntMarkForExpansion(mob.Target.Value.Name.Value.RowId, expansion.RowId) is { } tempMark)
                         {
-                            tempMark.NeededKills     = mob.NeededKills;
-                            tempMark.MobHuntRowId    = (byte)currentMobHuntType.RowId;
-                            tempMark.MobHuntSubRowId = (byte)mob.SubrowId;
+                            tempMark.NeededKills       = mob.NeededKills;
+                            tempMark.MobHuntRowId      = (byte)currentMobHuntType.RowId;
+                            tempMark.MobHuntSubRowId   = (byte)mob.SubrowId;
+                            tempMark.MobHuntOrderRowId = obtainedOrderRowId;
                             TaskLog.Verbose($"Open Kills: {tempMark.GetOpenMobHuntKills.ToString()}");
                             if (tempMark.GetOpenMobHuntKills == 0) continue;
 
@@ -294,34 +298,6 @@ public class OnYourMark : Module
     {
         token.ThrowIfCancellationRequested();
         var expansion = HuntExpansion.GetKey(expansionRowId)!;
-        if (Player.TerritoryId != location.TerritoryId)
-        {
-            if (expansionRowId == 0 && Player.GrandCompany == (byte)GrandCompany.Maelstrom)
-            {
-                Lifestream.ExecuteCommand.Invoke("gc");
-                await WaitPulseConditionAsync(() => Lifestream.IsBusy.Invoke(), "Moving To GC", token);
-            }
-            else
-            {
-                TeleportInfo? huntboardTerritory;
-                unsafe
-                {
-                    Telepo.Instance()->UpdateAetheryteList();
-                    huntboardTerritory = Telepo.Instance()->TeleportList.FirstOrNull(x => x.TerritoryId == location.TerritoryId);
-                }
-
-                ErrorThrowIf(huntboardTerritory == null, "No aetheryte for huntboard found!");
-
-                var aetheryteId = huntboardTerritory!.Value.AetheryteId;
-                await TeleportTo(aetheryteId, token);
-                if (AethernetIdCloseToHuntboard.TryGetValue(expansion, out var aethernetId))
-                {
-                    Lifestream.AethernetTeleportById.Invoke(aethernetId);
-                    await WaitPulseConditionAsync(() => Lifestream.IsBusy.Invoke(), "Waiting for teleport", token);
-                }
-            }
-        }
-
         uint huntBoardId;
         if (expansionRowId == 0)
         {
@@ -336,7 +312,7 @@ public class OnYourMark : Module
             huntBoardId = HuntBoardIds[expansion];
 
         var mobhuntNum = expansionRowId + 1;
-        await MoveToStationaryObject(location.Position, huntBoardId, token: token);
+        await P!.Navigator.PathToInteractableAsync(location.TerritoryId, location.Position, huntBoardId, token);
         foreach (var bill in billsSelectString)
         {
             var billSelect = HuntBoardSelect[bill];

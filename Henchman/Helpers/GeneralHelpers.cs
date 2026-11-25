@@ -34,7 +34,6 @@ public static class GeneralHelpers
     public static          bool  IsPlayerBusy       => Player.IsBusy;
     internal static unsafe float GetChocoboTimeLeft => UIState.Instance()->Buddy.CompanionInfo.TimeLeft;
 
-    /// <summary>Returns the name of the data center <paramref name="world" /> belongs to.</summary>
     internal static string DataCenterName(this World world) => Svc.Data.GetExcelSheet<WorldDCGroupType>()
                                                                   .GetRowOrDefault(world.Unknown0)?.Name.ExtractText() ?? string.Empty;
 
@@ -104,7 +103,7 @@ public static class GeneralHelpers
 
     internal static IGameObject? GetNearestSummoningBell()
     {
-        return Svc.Objects.Where(obj => obj.Name.ToString()
+        return Svc.Objects.Where(obj => obj.IsTargetable && obj.Name.ToString()
                                            .EqualsIgnoreCase(Svc.Data.Excel.GetSheet<EObjName>()
                                                                 .GetRow(2000072)
                                                                 .Singular.ExtractText()))
@@ -124,25 +123,15 @@ public static class GeneralHelpers
         return !await HandlePlayerDeath(token);
     }
 
-    private static float DistanceToHitboxEdge(Vector3 targetPos, float hitboxRadius) => Player.DistanceTo(targetPos) - hitboxRadius;
-
-    internal static bool IsInAttackRange(this IGameObject target, float baseHitboxRadius)
+    internal static unsafe bool IsInAttackRange(this IGameObject target)
     {
-        const float DefaultRangeBuffer = 1.5f;
-        const float RangedAdjustment   = 8f;
-        const float MaxRange           = 2f;
+        if (Player.Object is not { } player || !target.IsValid() || !target.IsTargetable || target is IBattleNpc { IsDead: true })
+            return false;
 
-        var jobRole = Svc.Data.GetExcelSheet<ClassJob>()
-                        ?.GetRow(Player.ClassJob.RowId)
-                         .Role ??
-                      0;
-        var adjustedRadius = baseHitboxRadius +
-                             (jobRole is 1 or 2
-                                      ? 0f
-                                      : RangedAdjustment) +
-                             DefaultRangeBuffer;
-
-        return DistanceToHitboxEdge(target.Position, adjustedRadius) <= MaxRange;
+        const uint MeleeRangeAction = 2;    // Interaction, 3 yalms.
+        const uint RangedRangeAction = 119; // Stone, 25 yalms.
+        var action = player.ClassJob.ValueNullable?.Role is > 2 ? RangedRangeAction : MeleeRangeAction;
+        return ActionManager.GetActionInRangeOrLoS(action, player.Struct(), target.Struct()) == 0;
     }
 
 

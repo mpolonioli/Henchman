@@ -9,6 +9,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using Henchman.Features.BringYourXGame;
 using Lumina.Excel.Sheets;
 using Lumina.Text.ReadOnly;
+using Underlings.Extensions.Numerics;
 using Underlings.GameHelpers;
 using Underlings.TaskManager;
 
@@ -99,7 +100,7 @@ internal static class MovementTasks
                 var positionAfterJump = Player.Position;
                 await Task.Delay(TimeSpan.FromSeconds(2), token);
                 if (Vector3.Distance(Player.Position, positionAfterJump) < 1f)
-                    Vnavmesh.StopCompletely();
+                    await Vnavmesh.StopMovementAsync();
 
                 stuckDetector = MakePositionStallDetector(TimeSpan.FromSeconds(6));
             }
@@ -214,14 +215,88 @@ internal static class MovementTasks
         if (!Player.Mounted) return;
 
         TaskLog.Debug("Dismounting");
-        do
+        var deadline    = DateTime.UtcNow.AddSeconds(20);
+        var nextAttempt = DateTime.MinValue;
+        while (Svc.Condition[ConditionFlag.InFlight] || Player.Mounted)
         {
             token.ThrowIfCancellationRequested();
-            if (!IsActionUsable(ActionType.GeneralAction, 23)) continue;
-            UseAction(ActionType.GeneralAction, 23);
+            var now = DateTime.UtcNow;
+            ErrorThrowIf(now >= deadline, "Could not dismount within 20 seconds.");
+            if (now >= nextAttempt && Player.Mounted && IsActionUsable(ActionType.GeneralAction, 23))
+            {
+                // In flight, the action can land the mount without dismissing it.
+                UseAction(ActionType.GeneralAction, 23);
+                nextAttempt = now.AddMilliseconds(750);
+            }
             await Task.Delay(GeneralDelayMs, token);
         }
-        while (Svc.Condition[ConditionFlag.InFlight] || Player.Mounted);
+    }
+
+    internal static async Task DismountNearTarget(IGameObject target, CancellationToken token = default)
+    {
+        if (!Svc.Condition[ConditionFlag.InFlight])
+        {
+            await Dismount(token);
+            return;
+        }
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            ErrorThrowIf(!target.IsValid() || target.IsDead, $"Lost target {target.Name} before landing.");
+            var targetFloor = Vnavmesh.QueryMeshPointOnFloor.Invoke(target.Position with { Y = target.Position.Y + 2f }, false, 3f);
+            if (targetFloor is null || MathF.Abs(targetFloor.Value.Y - target.Position.Y) > 3f)
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(1);
+                await WaitWhileAsync(() => Svc.Condition[ConditionFlag.InFlight] &&
+                                           DateTime.UtcNow < deadline && Player.DistanceTo(target.Position) <= 3f,
+                                     $"Waiting for touchdown near {target.Name}", token);
+                if (!Svc.Condition[ConditionFlag.InFlight])
+                {
+                    await Dismount(token);
+                    return;
+                }
+
+                ErrorThrow($"No landable ground near {target.Name}.");
+            }
+
+            if (FindLandingFloor(Player.Position) is { } floor)
+            {
+                var path = await Vnavmesh.NavPathfindCancelable.Invoke(floor, targetFloor!.Value, false, token);
+                if (path.Count > 0 && path.TotalDistance() <= target.HitboxRadius + 20f)
+                {
+                    await Dismount(token);
+                    return;
+                }
+            }
+
+            if (attempt == 0)
+            {
+                var flightPath = await Vnavmesh.NavPathfindCancelable.Invoke(Player.Position, targetFloor!.Value, true, token);
+                ErrorThrowIf(flightPath.Count == 0, $"Could not fly to landable ground near {target.Name}.");
+                await Vnavmesh.WaitForMovementStopAsync(token);
+                Vnavmesh.PathMoveTo.Invoke(flightPath, true);
+                await WaitForPathToSettle($"Fly to landable ground near {target.Name}", token);
+            }
+        }
+
+        ErrorThrow($"No safe landing with a short walking route to {target.Name}.");
+    }
+
+    private static Vector3? FindLandingFloor(Vector3 position)
+    {
+        var probe = position with { Y = position.Y + 1f };
+        // A broad probe can prefer higher ground beside the player.
+        ReadOnlySpan<float> searchRadii = [0.05f, 1f];
+        foreach (var radius in searchRadii)
+        {
+            if (Vnavmesh.QueryMeshPointOnFloor.Invoke(probe, false, radius) is { } floor &&
+                position.Y - floor.Y is >= -1f and <= 3f &&
+                Vector2.Distance(position.ToVector2(), floor.ToVector2()) <= 0.75f)
+                return floor;
+        }
+
+        return null;
     }
 
     internal static async Task MoveToStationaryObject(
@@ -234,23 +309,8 @@ internal static class MovementTasks
         token.ThrowIfCancellationRequested();
         using var scope = new TaskDescriptionScope($"Move To Object {baseId}");
         if (Player.DistanceTo(interactablePosition) <= distance) return;
-        await WaitUntilAsync(async () => Vnavmesh.NavIsReady.Invoke() && !await IsBusy(token), "Wait for navmesh", token);
-        if (Player.DistanceTo(interactablePosition) >= 30f) await Mount(token);
-        ErrorThrowIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(interactablePosition, Player.Mounted && Player.CanFly), $"Could not find path to {interactablePosition}");
-        if (!Player.Mounted && Player.DistanceTo(interactablePosition) > C.MinRunDistance) UseSprint();
-        await WaitUntilAsync(() => Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to start", token);
-        if (stopAtDistance)
-        {
-            await WaitUntilAsync(() => IsPlayerInObjectRange(baseId, distance), "Check for distance", token);
-            Vnavmesh.StopCompletely();
-        }
-        else
-        {
-            await WaitUntilAsync(() => !Vnavmesh.PathIsRunning.Invoke()         &&
-                                       !Vnavmesh.NavPathfindInProgress.Invoke() &&
-                                       IsPlayerInObjectRange(baseId, distance)
-                                              .Result, "Wait for walking to Object", token);
-        }
+        // Keep stopAtDistance for private callers; MTR uses the game's interaction range.
+        await P!.Navigator.PathToInteractableAsync(Player.TerritoryId, interactablePosition, baseId, token);
     }
 
     internal static async Task<bool> MoveToMovingObject(
@@ -262,7 +322,7 @@ internal static class MovementTasks
         await MoveToMovingObjectInternal(gameObject, distance, recheckPosition, token);
         if (!Svc.Condition[ConditionFlag.Unconscious]) return true;
 
-        Vnavmesh.StopCompletely();
+        await Vnavmesh.StopMovementAsync();
         await HandlePlayerDeath(token);
         return false;
     }
@@ -277,20 +337,24 @@ internal static class MovementTasks
         using var scope = new TaskDescriptionScope("Move To moving Object");
         if (Svc.Condition[ConditionFlag.Unconscious]) return;
         var entityId = gameObject.EntityId;
-        if (Player.DistanceTo(gameObject.Position) < distance) return;
+        bool ReadyToCheckApproach() => Svc.Condition[ConditionFlag.Unconscious] ||
+                                      !gameObject.IsValid() || gameObject.EntityId != entityId ||
+                                      Vnavmesh.PathIsRunning.Invoke() ||
+                                      (recheckPosition && !Vnavmesh.SimpleMovePathfindInProgress.Invoke());
+
+        if (recheckPosition ? gameObject.IsInAttackRange() : Player.DistanceTo(gameObject.Position) < distance) return;
         await WaitUntilAsync(async () => Svc.Condition[ConditionFlag.Unconscious] ||
                                         (Vnavmesh.NavIsReady.Invoke() && !await IsBusy(token)), "Wait for navmesh", token);
         if (Svc.Condition[ConditionFlag.Unconscious] || !gameObject.IsValid() || gameObject.EntityId != entityId ||
             gameObject is IBattleNpc { IsDead: true }) return;
+        if (recheckPosition && gameObject.IsInAttackRange()) return;
         var position = gameObject.Position;
 
-        ErrorThrowIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(position, Svc.Condition[ConditionFlag.InFlight] || (Player.DistanceTo(position) > 25 && Player.Mounted && Player.CanFly)), $"Could not find path to {gameObject.Position}");
-        await WaitUntilAsync(() => Svc.Condition[ConditionFlag.Unconscious] || Vnavmesh.PathIsRunning.Invoke() ||
-                                   !gameObject.IsValid() || gameObject.EntityId != entityId,
-                             "Wait for pathing to start", token, TimeSpan.FromSeconds(75));
+        ErrorThrowIf(!await Vnavmesh.TryStartSimpleMoveAsync(position, Svc.Condition[ConditionFlag.InFlight] || (Player.DistanceTo(position) > 25 && Player.Mounted && Player.CanFly), token), $"Could not find path to {gameObject.Position}");
+        await WaitUntilAsync(ReadyToCheckApproach, "Wait for pathing to start", token, TimeSpan.FromSeconds(75));
         if (Svc.Condition[ConditionFlag.Unconscious] || !gameObject.IsValid() || gameObject.EntityId != entityId)
         {
-            Vnavmesh.StopCompletely();
+            await Vnavmesh.StopMovementAsync();
             return;
         }
 
@@ -305,22 +369,23 @@ internal static class MovementTasks
                 token.ThrowIfCancellationRequested();
                 if (!gameObject.IsValid() || gameObject.EntityId != entityId || gameObject is IBattleNpc { IsDead: true })
                 {
-                    Vnavmesh.StopCompletely();
+                    await Vnavmesh.StopMovementAsync();
                     return;
                 }
-                if (gameObject.IsInAttackRange(gameObject.HitboxRadius))
+                if (gameObject.IsInAttackRange() || ReachedMovingObject(gameObject, position, distance))
                 {
-                    Vnavmesh.StopCompletely();
+                    await Vnavmesh.StopMovementAsync();
                     break;
                 }
 
                 if (Vector3.Distance(position, gameObject.Position) > gameObject.HitboxRadius)
                 {
-                    if (Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(gameObject.Position, Player.Mounted && Player.CanFly))
+                    var destination = gameObject.Position;
+                    if (await Vnavmesh.TryStartSimpleMoveAsync(destination, Player.Mounted && Player.CanFly, token))
                     {
-                        await WaitUntilAsync(() => Svc.Condition[ConditionFlag.Unconscious] || Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to start", token);
+                        await WaitUntilAsync(ReadyToCheckApproach, "Wait for pathing to start", token);
                         if (Svc.Condition[ConditionFlag.Unconscious]) return;
-                        position = gameObject.Position;
+                        position = destination;
                     }
                     else
                         TaskLog.Verbose($"Move to moving object {gameObject.Name}: repath busy, retrying next tick");
@@ -341,12 +406,12 @@ internal static class MovementTasks
                     await Task.Delay(TimeSpan.FromSeconds(2), token);
                     if (Svc.Condition[ConditionFlag.Unconscious]) return;
                     if (Vector3.Distance(Player.Position, positionAfterJump) < 1f)
-                        Vnavmesh.StopCompletely();
+                        await Vnavmesh.StopMovementAsync();
 
-                    ErrorThrowIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(gameObject.Position, Player.Mounted && Player.CanFly), $"Could not find path to {gameObject.Position}");
-                    await WaitUntilAsync(() => Svc.Condition[ConditionFlag.Unconscious] || Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to start", token);
+                    position = gameObject.Position;
+                    ErrorThrowIf(!await Vnavmesh.TryStartSimpleMoveAsync(position, Player.Mounted && Player.CanFly, token), $"Could not find path to {position}");
+                    await WaitUntilAsync(ReadyToCheckApproach, "Wait for pathing to start", token);
                     if (Svc.Condition[ConditionFlag.Unconscious]) return;
-                    position      = gameObject.Position;
                     stuckDetector = MakePositionStallDetector(TimeSpan.FromSeconds(6));
                 }
 
@@ -357,16 +422,17 @@ internal static class MovementTasks
             await WaitUntilAsync(() => Svc.Condition[ConditionFlag.Unconscious] || IsPlayerInPositionRange2D(new Vector2(position.X, position.Z), distance), "Check for distance", token);
     }
 
+    private static bool ReachedMovingObject(IGameObject target, Vector3 destination, float distance) =>
+        Player.DistanceTo(destination) < distance && Player.DistanceTo(target.Position) < distance &&
+        !Vnavmesh.SimpleMovePathfindInProgress.Invoke() && !Vnavmesh.PathIsRunning.Invoke();
+
     internal static async Task MoveTo(Vector3 position, bool mount = false, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         using var scope = new TaskDescriptionScope($"Move To {position}");
-        await WaitUntilAsync(async () => Vnavmesh.NavIsReady.Invoke() && !await IsBusy(token), "Wait for navmesh", token);
         if (Player.DistanceTo(position) < 1) return;
         if (mount) await Mount(token);
-        if (!Player.Mounted && Player.DistanceTo(position) > C.MinRunDistance) UseSprint();
-        ErrorThrowIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(position, Player.Mounted && Player.CanFly), $"Could not find path to {position}");
-        await WaitPulseConditionAsync(() => Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to finish", token);
+        await P!.Navigator.PathToAsync(Player.TerritoryId, position, token);
     }
 
     internal static async Task MoveCloseToPlayer(Vector3 position, ulong CID, CancellationToken token = default)
@@ -378,16 +444,16 @@ internal static class MovementTasks
         if (Player.DistanceTo(position) < 2) return;
         if (Player.DistanceTo(position) > C.MinMountDistance) await Mount(token);
         if (!Player.Mounted && Player.DistanceTo(position) > C.MinRunDistance) UseSprint();
-        ErrorThrowIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(position, Player.Mounted && Player.CanFly), $"Could not find path to {position}");
+        ErrorThrowIf(!await Vnavmesh.TryStartSimpleMoveAsync(position, Player.Mounted && Player.CanFly, token), $"Could not find path to {position}");
         await WaitUntilAsync(() => Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to finish", token);
-        await WaitUntilAsync(() =>
+        await WaitUntilAsync(async () =>
                              {
                                  if (Svc.Objects.OfType<IPlayerCharacter>()
                                         .TryGetFirst(x => x.GetContentId() == CID, out var boss))
                                  {
                                      if (Player.DistanceTo(boss!.Position) < 2)
                                      {
-                                         Vnavmesh.StopCompletely();
+                                         await Vnavmesh.StopMovementAsync();
                                          return true;
                                      }
                                  }
@@ -472,6 +538,7 @@ internal static class MovementTasks
         await step.RunAsync(token);
     }
 
+    // Used by the private transition test; regular zone travel uses MappingTheRealm.
     internal static async Task MoveToNextZone(Vector3 zoneTransitionPosition, uint nextTerritoryId, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -479,24 +546,26 @@ internal static class MovementTasks
         await WaitUntilAsync(() => Vnavmesh.NavIsReady.Invoke(), "Wait for VNav/Player", token);
         using var scope = new TaskDescriptionScope($"Move to Zone {nextTerritoryId}");
         await Mount(token);
-        ErrorThrowIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(zoneTransitionPosition, Player.Mounted && Player.CanFly),
+        ErrorThrowIf(!await Vnavmesh.TryStartSimpleMoveAsync(zoneTransitionPosition, Player.Mounted && Player.CanFly, token),
                      $"Could not find path to {zoneTransitionPosition}");
         await WaitUntilAsync(() => Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to start", token);
 
         if (!Player.Mounted) UseSprint();
 
         await WaitUntilAsync(() => Svc.Condition[ConditionFlag.BetweenAreas], "Wait for area change start", token);
-        Vnavmesh.StopCompletely();
+        await Vnavmesh.StopMovementAsync();
         await WaitWhileAsync(() => Svc.Condition[ConditionFlag.BetweenAreas], "Wait for area change end", token);
         await WaitUntilAsync(() => Player.TerritoryId == nextTerritoryId, "Check for right territory", token);
     }
 
-    internal static async Task<bool> RoamUntilTargetNearby(List<Vector3> pointList, uint targetNameId, bool gotKilledWhileDetour, bool detourForARanks, float distanceToSpot = 30f, CancellationToken token = default)
+    internal static async Task<bool> RoamUntilTargetNearby(List<Vector3> pointList, uint targetNameId, bool gotKilledWhileDetour, bool detourForARanks, string searchDescription, float distanceToSpot = 30f, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         using var scope        = new TaskDescriptionScope("Roam until Target nearby");
         var       path         = SortListByDistance(pointList);
         uint      killedARanks = 0;
+        var       checkARanks  = detourForARanks && !gotKilledWhileDetour;
+        var       stopDistance = checkARanks ? distanceToSpot : 70f;
         await WaitWhileAsync(() => IsBusy(token), "Wait for VNav/Player", token);
         await WaitUntilAsync(() => Vnavmesh.NavIsReady.Invoke(), "Wait for VNav/Player", token);
         foreach (var point in path)
@@ -507,56 +576,37 @@ internal static class MovementTasks
             if (!Player.Mounted && Player.DistanceTo(point) > C.MinRunDistance) UseSprint();
 
 #if DEBUG || PRIVATE
-            ErrorThrowIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(point, Player.Mounted && Player.CanFly), $"Could not find path from {Player.Position} to {point}");
+            ErrorThrowIf(!await Vnavmesh.TryStartSimpleMoveAsync(point, Player.Mounted && Player.CanFly, token), $"Could not find path from {Player.Position} to {point}");
 #else
-            if (WarningIf(!Vnavmesh.SimpleMovePathfindAndMoveTo.Invoke(point, Player.Mounted && Player.CanFly),
+            if (WarningIf(!await Vnavmesh.TryStartSimpleMoveAsync(point, Player.Mounted && Player.CanFly, token),
                           $"Could not find path from {Player.Position} to {point}. Skipping to next!"))
                 continue;
 #endif
             await WaitUntilAsync(() => Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to start", token);
 
-            if (detourForARanks && !gotKilledWhileDetour)
+            var foundARank = false;
+            await WaitUntilAsync(() =>
             {
-                using var multiTaskToken = new CancellationTokenSource();
-                using var linkedCts      = CancellationTokenSource.CreateLinkedTokenSource(token, multiTaskToken.Token);
+                foundARank = checkARanks && FindNearbyARank() is not null;
+                return foundARank || Player.DistanceTo(point.ToVector2()) < stopDistance;
+            }, searchDescription, token);
+            await Vnavmesh.StopMovementAsync();
 
-                var playerCloseToPoint = WaitUntilAsync(() => Player.DistanceTo(point.ToVector2()) < distanceToSpot, $"Moving close to next roaming point: {point}.", linkedCts.Token);
-                var scanningForARanks = WaitUntilAsync(() => Svc.Objects.OfType<IBattleNpc>()
-                                                                .FirstOrDefault(x => Svc.Data.GetExcelSheet<NotoriousMonster>()
-                                                                                        .Any(y => y.BNpcBase.RowId == x.BaseId && y.Rank == 2)) is { Level: <= 70, IsDead: false } detourTarget, "Scanning for A-Ranks", linkedCts.Token);
-
-                var completedTask = await Task.WhenAny(scanningForARanks, playerCloseToPoint);
-                linkedCts.Cancel();
-                await completedTask;
-
-                Vnavmesh.StopCompletely();
-
-                if (completedTask == scanningForARanks)
-                {
-                    if (Svc.Objects.OfType<IBattleNpc>()
-                           .FirstOrDefault(x => Svc.Data.GetExcelSheet<NotoriousMonster>()
-                                                   .Any(y => y.BNpcBase.RowId == x.BaseId && y.Rank == 2)) is { Level: <= 70, IsDead: false } detourTarget)
-                    {
-                        if (!await KillTarget(detourTarget, token))
-                            return false;
-
-                        killedARanks++;
-
-                        var isDummyTarget = targetNameId == int.MaxValue;
-                        var exVersion = Svc.Data.GetExcelSheet<TerritoryType>()
-                                           .GetRow(Player.TerritoryId)
-                                           .ExVersion.RowId;
-
-                        if ((isDummyTarget && exVersion == 0 && killedARanks == 1) ||
-                            (isDummyTarget && exVersion > 0  && killedARanks == 2))
-                            return true;
-                    }
-                }
-            }
-            else
+            if (foundARank && FindNearbyARank() is { } detourTarget)
             {
-                await WaitUntilAsync(() => Player.DistanceTo(point.ToVector2()) < 70f, $"Moving close to next roaming point: {point}!", token);
-                Vnavmesh.StopCompletely();
+                if (!await KillTarget(detourTarget, token))
+                    return false;
+
+                killedARanks++;
+
+                var isDummyTarget = targetNameId == int.MaxValue;
+                var exVersion = Svc.Data.GetExcelSheet<TerritoryType>()
+                                   .GetRow(Player.TerritoryId)
+                                   .ExVersion.RowId;
+
+                if ((isDummyTarget && exVersion == 0 && killedARanks == 1) ||
+                    (isDummyTarget && exVersion > 0  && killedARanks == 2))
+                    return true;
             }
 
             if (GetMobNearby(targetNameId) is { } mob)
@@ -581,6 +631,10 @@ internal static class MovementTasks
         return true;
     }
 
+    private static IBattleNpc? FindNearbyARank() => Svc.Objects.OfType<IBattleNpc>()
+        .FirstOrDefault(x => Svc.Data.GetExcelSheet<NotoriousMonster>()
+            .Any(mark => mark.BNpcBase.RowId == x.BaseId && mark.Rank == 2)) is { Level: <= 70, IsDead: false } mob ? mob : null;
+
     internal static async Task UseFerry(uint ferryNpcId, ReadOnlySeString? ferrySelection, ReadOnlySeString ferryConfirmaton, string logDestination, CancellationToken token = default)
     {
         await InteractWithByBaseId(ferryNpcId, token);
@@ -599,129 +653,47 @@ internal static class MovementTasks
         if (paralyzeIds.Any(x => Player.Status.Any(y => y.StatusId == x))) await WaitWhileAsync(() => paralyzeIds.Any(x => Player.Status.Any(y => y.StatusId == x)), "Wait for paralyze status to end", token);
     }
 
-    // TODO: Replace with Mapping The Realm
-    internal static async Task HandleTeleportDetour(uint closestAetheryte, uint destinationTerritoryId, Vector3 destinationPosition, CancellationToken token = default)
+    internal static async Task TravelToTerritory(uint territoryId, Vector3 destinationPosition, CancellationToken token = default, uint interactableBaseId = 0)
     {
-        if (closestAetheryte > 0 && !IsAetheryteUnlocked(closestAetheryte) && destinationTerritoryId is 139 or 146 or 152 or 154 or 155 or 180)
+        var closestAetheryte = GetAetheryte(territoryId, destinationPosition);
+        if (closestAetheryte != 0 && !IsAetheryteUnlocked(closestAetheryte))
         {
-            switch (destinationTerritoryId)
+            // The old zone detours also attuned these crystals; routing alone does not.
+            switch (territoryId)
             {
-                // Reroute through Western La Noscea if target is on the left side of Upper La Noscea
-                case 139:
-                {
-                    ErrorThrowIf(!IsAetheryteUnlocked(14), $"You aren't attuned to Western La Noscea Aetheryte for rerouting to territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(destinationTerritoryId).PlaceName.Value.Name.ExtractText()} ({destinationTerritoryId})");
-                    await TeleportTo(14, token);
-                    if (destinationPosition.ToVector2()
-                                           .IsWithinRadius(new Vector2(-460f, 150f), 150f))
-                        await MoveToNextZone(new Vector3(412f, 31f, -15f), 139, token);
-                    else
-                    {
-                        await MoveToNextZone(new Vector3(812f, 50f, 400f), 134, token);
-                        await MoveToNextZone(new Vector3(-162f, 36f, -740f), 137, token);
-
-                        if (!IsAetheryteUnlocked(12))
-                        {
-                            await MoveTo(new Vector3(-15f, 70.6f, 7f), true, token);
-                            await InteractWithByBaseId(12, token);
-                            await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
-                        }
-
-                        if (!IsAetheryteUnlocked(15))
-                        {
-                            await MoveToNextZone(new Vector3(82f, 80f, -125f), 139, token);
-                            await MoveTo(new Vector3(427f, 4.11f, 92f), true, token);
-                            await InteractWithByBaseId(15, token);
-                            await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
-                        }
-                    }
-
+                case 139 when !destinationPosition.ToVector2().IsWithinRadius(new Vector2(-460f, 150f), 150f):
+                    await AttuneIfNeeded(137, new Vector3(-15f, 70.6f, 7f), 12, token);
+                    await AttuneIfNeeded(139, new Vector3(427f, 4.11f, 92f), 15, token);
                     break;
-                }
                 case 146:
-                {
-                    ErrorThrowIf(!IsAetheryteUnlocked(18), $"You aren't attuned to Camp Drybone Aetheryte for rerouting to territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(destinationTerritoryId).PlaceName.Value.Name.ExtractText()} ({destinationTerritoryId})");
-                    await TeleportTo(18, token);
-                    await MoveToNextZone(new Vector3(-170f, -46f, 500f), 146, token);
-                    await MoveTo(new Vector3(-153.345f, 26.138f, -418.237f), true, token);
-                    await InteractWithByBaseId(19, token);
-                    await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
+                    await AttuneIfNeeded(146, new Vector3(-153.345f, 26.138f, -418.237f), 19, token);
                     break;
-                }
                 case 152:
-                {
-                    ErrorThrowIf(!IsAetheryteUnlocked(3), $"You aren't attuned to Central Shroud Aetheryte for rerouting to territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(destinationTerritoryId).PlaceName.Value.Name.ExtractText()} ({destinationTerritoryId})");
-                    await TeleportTo(3, token);
-                    await MoveToNextZone(new Vector3(390f, -3.3f, -186f), 152, token);
-                    await MoveTo(new Vector3(-191f, 4.44f, 297f), true, token);
-                    await InteractWithByBaseId(4, token);
-                    await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
+                    await AttuneIfNeeded(152, new Vector3(-191f, 4.44f, 297f), 4, token);
                     break;
-                }
                 case 154:
-                {
-                    ErrorThrowIf(!IsAetheryteUnlocked(2), $"You aren't attuned to New Gridania Aetheryte for rerouting to territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(destinationTerritoryId).PlaceName.Value.Name.ExtractText()} ({destinationTerritoryId})");
-                    await TeleportTo(2, token);
-                    await MoveToNextZone(new Vector3(-106f, 1.1f, 8f), 133, token);
-                    await MoveToNextZone(new Vector3(-208f, 10.4f, -95f), 154, token);
-
-                    await MoveTo(new Vector3(-34f, -40.45f, 232f), true, token);
-                    await InteractWithByBaseId(7, token);
-                    await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
+                    await AttuneIfNeeded(154, new Vector3(-34f, -40.45f, 232f), 7, token);
                     break;
-                }
                 case 155:
-                {
-                    if (IsAetheryteUnlocked(7))
-                    {
-                        await TeleportTo(7, token);
-                        await MoveToNextZone(new Vector3(-369f, -7f, 185f), 155, token);
-                    }
-                    else
-                    {
-                        ErrorThrowIf(!IsAetheryteUnlocked(2), $"You aren't attuned to New Gridania Aetheryte for rerouting to territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(destinationTerritoryId).PlaceName.Value.Name.ExtractText()} ({destinationTerritoryId})");
-                        await TeleportTo(2, token);
-                        await MoveToNextZone(new Vector3(-106f, 1.1f, 8f), 133, token);
-                        await MoveToNextZone(new Vector3(-208f, 10.4f, -95f), 154, token);
-                        await MoveToNextZone(new Vector3(-369f, -7f, 185f), 155, token);
-                    }
-
-                    await MoveTo(new Vector3(229f, 312f, -238f), true, token);
-                    await InteractWithByBaseId(23, token);
-                    await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
+                    await AttuneIfNeeded(155, new Vector3(229f, 312f, -238f), 23, token);
                     break;
-                }
                 case 180:
-                {
-                    ErrorThrowIf(!IsAetheryteUnlocked(14), $"You aren't attuned to Western La Noscea Aetheryte for rerouting to territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(destinationTerritoryId).PlaceName.Value.Name.ExtractText()} ({destinationTerritoryId})");
-                    await TeleportTo(14, token);
-                    await MoveToNextZone(new Vector3(412f, 31f, -15f), 139, token);
-                    await MoveToNextZone(new Vector3(-339f, 48.60f, -19f), 180, token);
-                    await MoveTo(new Vector3(-114f, 64.65f, -216f), true, token);
-                    await InteractWithByBaseId(16, token);
-                    await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
+                    await AttuneIfNeeded(180, new Vector3(-114f, 64.65f, -216f), 16, token);
                     break;
-                }
             }
-        }
-        else if (closestAetheryte > 0)
-        {
-            if (destinationTerritoryId == 139 &&
-                destinationPosition.ToVector2()
-                                   .IsWithinRadius(new Vector2(-460f, 150f), 150f) &&
-                IsAetheryteUnlocked(14))
-            {
-                await TeleportTo(14, token);
-                await MoveToNextZone(new Vector3(412f, 31f, -15f), 139, token);
-            }
-            else
-                await TeleportTo(closestAetheryte, token);
-        }
-        else
-        {
-            ErrorThrowIf(closestAetheryte == 0 || !IsAetheryteUnlocked(closestAetheryte),
-                         $"You aren't attuned to any Aetheryte for the Hunt Marks territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(destinationTerritoryId).PlaceName.Value.Name.ExtractText()} ({destinationTerritoryId})");
         }
 
-        if (Player.TerritoryId == 478) await MoveToNextZone(new Vector3(164f, 207f, 129f), 399, token);
+        if (interactableBaseId == 0)
+            await P!.Navigator.PathToAsync(territoryId, destinationPosition, token);
+        else
+            await P!.Navigator.PathToInteractableAsync(territoryId, destinationPosition, interactableBaseId, token);
+    }
+
+    private static async Task AttuneIfNeeded(uint territoryId, Vector3 position, uint aetheryteId, CancellationToken token)
+    {
+        if (IsAetheryteUnlocked(aetheryteId)) return;
+        await P!.Navigator.PathToInteractableAsync(territoryId, position, aetheryteId, token);
+        await InteractWithByBaseId(aetheryteId, token);
+        await WaitPulseConditionAsync(() => Svc.Condition[ConditionFlag.OccupiedInEvent], "Wait for attunement", token);
     }
 }

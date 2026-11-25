@@ -28,7 +28,9 @@ public partial class TestyTrader : Module
         ServerStatusCheck,
         ConfirmTrade,
         ClientFinished,
-        ServerFinished
+        ServerFinished,
+        TradeProposal,
+        Prepared
     }
 
     private readonly Cached<List<OfflineCharacterData>> charactersCache = new(
@@ -42,24 +44,7 @@ public partial class TestyTrader : Module
 
     internal async Task Client(CancellationToken token = default)
     {
-        List<MultiboxClient.CharacterData> characters;
-        if (Configuration!.TestyTraderARSupport && SubscriptionManager.IsInitialized(IPCNames.AutoRetainer))
-        {
-            var enabledCharacters = GetCurrentARCharacterData()
-                   .Where(x => Configuration!.EnableCharacterForTrade[x.CID]);
-            characters = enabledCharacters
-                        .Select(c => new MultiboxClient.CharacterData(c.Name, c.World))
-                        .ToList();
-        }
-        else
-        {
-            characters = Configuration!.TestyTraderImportedCharacters.Where(x => x.Enabled)
-                                       .Select(c => new MultiboxClient.CharacterData(c.Name, Svc.Data.GetExcelSheet<World>()
-                                                                                                .GetRow(c.WorldId)
-                                                                                                .Name.ExtractText()))
-                                       .ToList();
-        }
-
+        var characters = GetEnabledCharacters(Configuration!);
         var connection = TransportFactory.CreateClientConnection("TestyTrader");
 
         client = new MultiboxClient(connection, (stream, incomingMessageQueue, _) => ClientSessionHandler(stream, incomingMessageQueue, token), characters, token);
@@ -68,12 +53,22 @@ public partial class TestyTrader : Module
         await client.StartAsync();
     }
 
+    internal List<MultiboxClient.CharacterData> GetEnabledCharacters(Configuration configuration) =>
+            configuration.TestyTraderARSupport && SubscriptionManager.IsInitialized(IPCNames.AutoRetainer)
+                ? GetCurrentARCharacterData().Where(x => configuration.EnableCharacterForTrade.GetValueOrDefault(x.CID))
+                                             .Select(c => new MultiboxClient.CharacterData(c.Name, c.World)).ToList()
+                : configuration.TestyTraderImportedCharacters.Where(x => x.Enabled)
+                               .Select(c => new MultiboxClient.CharacterData(c.Name, Svc.Data.GetExcelSheet<World>().GetRow(c.WorldId).Name.ExtractText()))
+                               .ToList();
+
     internal async Task ClientSessionHandler(Stream serverSession, Channel<(CommandType type, string data)> incomingChannel, CancellationToken token = default)
     {
         using var              scope     = new TaskDescriptionScope("Henchman Trade Session");
         var                    pipe      = serverSession;
         Dictionary<uint, uint> tradeDict = [];
         Dictionary<uint, uint> askDict   = [];
+        Dictionary<uint, uint> receipts  = [];
+        Dictionary<uint, uint> incomingProposal = [];
         var                    done      = false;
         while (!token.IsCancellationRequested)
         {
@@ -103,6 +98,7 @@ public partial class TestyTrader : Module
                             GetTradingDictionaries(out tradeDict, out askDict);
                             TestyTraderTasks.LimitCrystalsToReceiverSpace(tradeDict, responseData.CrystalInventory);
                             TestyTraderTasks.LimitCrystalsToReceiverSpace(askDict, TestyTraderTasks.GetCrystalInventory());
+                            await RetainerStorage.PrepareAsync(tradeDict, [], receipts, Configuration!, token);
                             TaskLog.Verbose($"Calculated trades - trade: {tradeDict.Count} | ask: {askDict.Count}");
                             var tradeDone = tradeDict.Count == 0;
                             var askDone   = askDict.Count   == 0;
@@ -114,6 +110,7 @@ public partial class TestyTrader : Module
                                                      {
                                                              Type         = TestyTraderMessageType.AskList,
                                                              TradeList    = askDict,
+                                                             OfferList    = tradeDict,
                                                              IsTradeDone  = tradeDone,
                                                              TradingWorld = Player.CurrentWorldName
                                                      };
@@ -138,9 +135,24 @@ public partial class TestyTrader : Module
 
                         if (responseData.Type == TestyTraderMessageType.ReadyForTrade)
                         {
+                            RetainerStorage.CheckCapacity(incomingProposal, Configuration!);
+                            RetainerStorage.CheckStock(tradeDict, Configuration!);
                             var bossEID = responseData.EntityID;
+                            var before = TestyTraderTasks.GetCurrentInventoryExact();
+                            var oldGil = InventoryHelper.GetInventoryItemCount(1);
                             await ProcessClientTrade(pipe, incomingChannel, bossEID, tradeDict, askDict, token);
+                            TestyTraderTasks.RecordReceipts(receipts, before, oldGil);
+                            await RetainerStorage.PrepareAsync([], [], receipts, Configuration!, token, flush: true);
                             done = true;
+                            break;
+                        }
+
+                        if (responseData.Type == TestyTraderMessageType.TradeProposal)
+                        {
+                            incomingProposal = responseData.TradeList;
+                            await RetainerStorage.PrepareAsync([], incomingProposal, receipts, Configuration!, token);
+                            await MessageHandler.WriteMessageAsync(pipe, CommandType.Feature,
+                                new TestyTraderMessage { Type = TestyTraderMessageType.Prepared }.ToJson(), token);
                             break;
                         }
 
@@ -159,27 +171,28 @@ public partial class TestyTrader : Module
                             return;
                         }
 
-                        var result = await CommandProcessor.HandleRPCAsync(message.data, token);
+                        var envelope = message.data.FromJson<CommandEnvelope>();
+                        if (envelope.Key != nameof(CommandKey.MovementRPC_GoToPlayer) &&
+                            envelope.Key != nameof(CommandKey.MovementRPC_GoToTradePlayerHousing))
+                            throw new InvalidOperationException($"Unexpected RPC {envelope.Key} received!");
+                        var tradeRpc = envelope.Key == nameof(CommandKey.MovementRPC_GoToPlayer)
+                                               ? new CommandEnvelope { Key = nameof(CommandKey.MovementRPC_GoToTradePlayer), Args = envelope.Args }
+                                               : envelope;
+                        var result = await CommandProcessor.HandleRPCAsync(tradeRpc.ToJson(), token);
                         if (result.returnValue is false) return;
 
-                        var rpcKey = Enum.Parse<CommandKey>(result.env.Key);
-                        if (rpcKey == CommandKey.MovementRPC_GoToPlayer)
+                        uint entityId;
+                        unsafe
                         {
-                            uint entityId;
-                            unsafe
-                            {
-                                entityId = Player.BattleChara->EntityId;
-                            }
-
-                            var arrivedMessage = new TestyTraderMessage
-                                                 {
-                                                         Type     = TestyTraderMessageType.Arrived,
-                                                         EntityID = entityId
-                                                 };
-                            await MessageHandler.WriteMessageAsync(pipe, CommandType.Feature, arrivedMessage.ToJson(), token);
+                            entityId = Player.BattleChara->EntityId;
                         }
-                        else
-                            throw new InvalidOperationException($"Unexpected RPC {result.env.Key} received!");
+
+                        var arrivedMessage = new TestyTraderMessage
+                                             {
+                                                     Type     = TestyTraderMessageType.Arrived,
+                                                     EntityID = entityId
+                                             };
+                        await MessageHandler.WriteMessageAsync(pipe, CommandType.Feature, arrivedMessage.ToJson(), token);
 
                         break;
                 }
@@ -298,6 +311,11 @@ public partial class TestyTrader : Module
                 case TradeMode.Give:
                 {
                     var possibleAmount = InventoryHelper.GetInventoryItemCount(baseId, isHq, Configuration.IncludeArmory);
+                    if (entry.UseRetainer && RetainerStorage.Available)
+                    {
+                        possibleAmount = (int)RetainerStorage.LiveCount(entry.Id);
+                        possibleAmount += (int)Math.Min(int.MaxValue - possibleAmount, RetainerStorage.StoredCount(entry.Id));
+                    }
                     if (possibleAmount == 0 || entry.Amount == 0) continue;
                     tradeList.Add(entry.Id, (uint)Math.Min(possibleAmount, entry.Amount));
                     break;
@@ -340,6 +358,7 @@ public partial class TestyTrader : Module
         public uint                   EntityID     { get; init; }
         public bool?                  IsTradeDone  { get; init; }
         public Dictionary<uint, uint> TradeList    { get; init; }
+        public Dictionary<uint, uint> OfferList    { get; init; } = [];
         public Dictionary<uint, int>  CrystalInventory { get; init; } = [];
         public TestyTraderMessageType Type         { get; init; }
         public string?                TradingWorld { get; init; }

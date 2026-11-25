@@ -41,9 +41,6 @@
   "Amount":                     "Amount",
   "Ventures":                   "Ventures",
   "AssignExplorationDescription": "Sends each new retainer on its first exploration when you have more than two ventures.",
-  "RetainerNames":              "Retainer names",
-  "SlotsUsed":                  "{0} of {1} slots used",
-  "NamesRandom":                "Names are random while all slots are filled.",
   "RetainerDetails":            "Retainer details",
   "Random":                     "Random"
 }

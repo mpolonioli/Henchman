@@ -60,12 +60,12 @@ public class BumpOnALogUI : ModuleUI<BumpOnALog, Configuration>
     public override Action Help => () =>
                                    {
                                        ImGui.Text(T("HelpText"));
-                                       DrawRequirements(Requirements);
                                    };
 
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
             (IPCNames.vnavmesh, true),
+            (IPCNames.MappingTheRealm, true),
             (IPCNames.Lifestream, true),
             (IPCNames.AutoRetainer, false),
             (IPCNames.AutoDuty, false),
@@ -95,7 +95,7 @@ public class BumpOnALogUI : ModuleUI<BumpOnALog, Configuration>
     [Keybind("Bump On A Log - Start GC Log")]
     private void StartGcLog()
     {
-        if (!Svc.ClientState.IsLoggedIn || Feature.server != null || IsTaskRunning(Name)) return;
+        if (!Svc.ClientState.IsLoggedIn || IsTaskRunning(Name)) return;
         TryStartTask(new TaskRecord(token => Feature.StartGCRank(token), "Bump On A Log - GC Log", onDone: CleanupCombatAutomation, onAbort: CleanupCombatAutomation));
     }
 
@@ -126,7 +126,7 @@ public class BumpOnALogUI : ModuleUI<BumpOnALog, Configuration>
                               : gcLog
                                       ? (GcHuntRanks.ContainsKey(CurrentGrandCompany()) ? null : T("NotInGrandCompany"))
                                       : (ClassHuntRanks.ContainsKey(CurrentMonsterNote()) ? null : T("NoHuntLogForClass"));
-        var enabled = blocker == null && Feature.server == null;
+        var enabled = blocker == null;
         return gcLog
                        ? new ModuleAction(T("StartGCLog"), StartGcLog, "Bump On A Log - Start GC Log", null, enabled, blocker)
                        : new ModuleAction(T("StartRankLog"), StartRankLog, "Bump On A Log - Start Rank Log", null, enabled, blocker);
@@ -140,7 +140,7 @@ public class BumpOnALogUI : ModuleUI<BumpOnALog, Configuration>
                                                           (!gcLog || !Configuration.ShouldSkipGCCharacter(x.CID)))
                             : 0;
         return new ModuleAction(string.Format(T("CycleFmt"), count), () => StartCharacterCycle(gcLog), null, FontAwesomeIcon.Users,
-                                Feature.server == null && hasAutoRetainer && count > 0,
+                                hasAutoRetainer && count > 0,
                                 hasAutoRetainer ? string.Format(T("CycleTooltipFmt"), count) : T("AutoRetainerUnavailable"));
     }
 
@@ -235,7 +235,7 @@ public class BumpOnALogUI : ModuleUI<BumpOnALog, Configuration>
 
     private unsafe void StartCharacterCycle(bool gcLog)
     {
-        if (Running || Feature.server != null) return;
+        if (Running) return;
         if (!Player.Available && !(TryGetAddonByName<AtkUnitBase>("_TitleMenu", out var titleMenu) && titleMenu->IsVisible))
         {
             FullWarning(T("CycleNeedsTitleScreen"));
@@ -283,11 +283,7 @@ public class BumpOnALogUI : ModuleUI<BumpOnALog, Configuration>
                                       else
                                           DrawJobHuntLog();
                                   }),
-                        (262f, () =>
-                               {
-                                   DrawSettings();
-                                   Widgets.RequirementsCard(this);
-                               }));
+                        (262f, DrawSettings));
     }
 
     private string FormatGearset(CharacterGearsets.Gearset gearset) =>

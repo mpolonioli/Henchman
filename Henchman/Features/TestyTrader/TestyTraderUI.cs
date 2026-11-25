@@ -11,12 +11,13 @@ using Underlings.GameHelpers;
 using Underlings.Keybinds;
 using Underlings.Modules;
 using Underlings.TaskManager;
+using Underlings.IPC.MogVault;
 using Action = System.Action;
 
 namespace Henchman.Features.TestyTrader;
 
 [Module]
-public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
+public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
 {
     public override void Dispose() => GameItemTooltip.Dispose();
 
@@ -34,7 +35,11 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                .ToDictionary(x => x.Name.ExtractText(), x => x);
 
     private readonly Table<OfflineCharacterData> ARTable;
-    private readonly TableReorderable<TestyTraderCharacterData, Guid> manualTable;
+    private readonly List<TableColumn<OfflineCharacterData>> arColumns;
+    private readonly TableColumn<OfflineCharacterData> arRetainerColumn;
+    private TableReorderable<TestyTraderCharacterData, Guid> manualTable;
+    private bool retainerOptionsVisible;
+    private readonly Cached<CharactersResponse?> vaultCharacters = new(() => P?.Vault.GetCharacters(), TimeSpan.FromSeconds(2));
 
     private readonly List<(Item Item, uint RowId, string DisplayName)> expandedItems = TradableItems
                                                                                       .SelectMany(x =>
@@ -70,6 +75,7 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
     {
         Configuration = LoadConfig<Configuration>() ?? new Configuration();
 
+        var migratedConfig = Configuration.TradeLists.Count == 0 || Configuration.UseBossRetainers is null;
         if (Configuration.TradeLists.Count == 0)
         {
             var migrated = new TradeList
@@ -80,8 +86,9 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
             Configuration.TradeEntries        = [];
             Configuration.TradeLists.Add(migrated);
             Configuration.SelectedTradeListId = migrated.Id;
-            SaveConfig(Configuration);
         }
+        Configuration.UseBossRetainers ??= Configuration.TradeLists.Any(plan => plan.Entries.Any(entry => entry.Enabled && entry.UseRetainer));
+        if (migratedConfig) SaveConfig(Configuration);
 
         invColumn = new TableColumn<OfflineCharacterData>("Inv.", Width: 90, Alignment: ColumnAlignment.Center, Modes:
                                                           [
@@ -93,9 +100,8 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                             SelectedModeIndex = (int)Configuration.TestyTraderInvColumnMode
                     };
 
-        ARTable = new Table<OfflineCharacterData>(
-                                                  "##ARTraderTable",
-                                                  new List<TableColumn<OfflineCharacterData>>
+        arRetainerColumn = new(T("Retainer"), Width: 130, DrawCustom: (x, _) => DrawRetainerSelector(x.CID));
+        arColumns = new List<TableColumn<OfflineCharacterData>>
                                                   {
                                                           new("##Enabled", Alignment: ColumnAlignment.Center, Width: 35, DrawCustom: (x, index) =>
                                                                                                                                      {
@@ -117,12 +123,18 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                                                           new("DataCenter", x => Worlds[x.World].DataCenterName(), 90, FilterType.MultiSelect, ColumnAlignment.Center),
                                                           new("Subs", x => x.OfflineSubmarineData.Count.ToString(), 35, Alignment: ColumnAlignment.Center),
                                                           new("AR active", x => x.WorkshopEnabled.ToString(), 75, FilterType.MultiSelect, ColumnAlignment.Center),
+                                                          arRetainerColumn,
                                                           invColumn
-                                                  },
+                                                  };
+        ARTable = new Table<OfflineCharacterData>(
+                                                  "##ARTraderTable",
+                                                  arColumns,
                                                   () => Feature.GetCurrentARCharacterData(),
                                                   x => x.CID == Player.CID,
                                                   Vector2.Zero
                                                  );
+        retainerOptionsVisible = RetainerStorage.Available;
+        if (!retainerOptionsVisible) arColumns.Remove(arRetainerColumn);
         manualTable = CreateManualTable();
     }
 
@@ -137,14 +149,9 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
     public override Action? Help => () =>
                                     {
                                         ImGui.Text(T("HelpText"));
-                                        DrawRequirements(Requirements);
                                     };
 
     public override bool LoginNeeded => false;
-
-    public override IReadOnlyList<string>? Tabs => Configuration.TradeSession == SessionType.Henchman
-                                                           ? [T("TabCharacters"), T("TabItems")]
-                                                           : null;
 
     public override ModuleAction PrimaryAction => Configuration.TradeSession == SessionType.Boss
                                                           ? new ModuleAction(T("StartBossMode"), StartBossMode, "Testy Trader - Start (Boss Mode)")
@@ -185,12 +192,22 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
             (IPCNames.vnavmesh, true),
-            (IPCNames.Lifestream, true)
+            (IPCNames.MappingTheRealm, true),
+            (IPCNames.Lifestream, true),
+            ("MogVault", false)
     ];
 
     public override void Draw()
     {
         ConfigChanged = false;
+        var retainerAvailable = RetainerStorage.Available;
+        if (retainerOptionsVisible != retainerAvailable)
+        {
+            retainerOptionsVisible = retainerAvailable;
+            if (retainerAvailable) arColumns.Insert(arColumns.Count - 1, arRetainerColumn);
+            else arColumns.Remove(arRetainerColumn);
+            manualTable = CreateManualTable();
+        }
         if (!SubscriptionManager.IsInitialized(IPCNames.AutoRetainer))
         {
             ConfigChanged                      = Configuration.TestyTraderARSupport || Configuration.UseARItemSell;
@@ -200,10 +217,18 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
 
         ConfigChanged |= Widgets.Segmented("##tradeSession", ref Configuration.TradeSession,
                                            [(SessionType.Boss, T("SessionBoss")), (SessionType.Henchman, T("SessionHenchman"))], activeColor: V2Palette.Teal);
+        if (Configuration.TradeSession == SessionType.Henchman)
+        {
+            ImGui.SameLine(0, 24 * GlobalFontScale);
+            ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 3 * GlobalFontScale);
+            var tab = SelectedTab;
+            if (Widgets.UnderlineTabs("##tradeTabs", ref tab, [T("TabCharacters"), T("TabItems")])) SelectedTab = tab;
+        }
+
         ImGui.Dummy(new Vector2(0, 4 * GlobalFontScale));
 
         if (Configuration.TradeSession == SessionType.Boss)
-            Widgets.Columns(16f, (0f, DrawBossOptions), (262f, () => Widgets.RequirementsCard(this)));
+            DrawBossOptions();
         else if (SelectedTab == 0)
             DrawCharacterTab();
         else
@@ -242,6 +267,7 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                                        ConfigChanged |= Widgets.SwitchRow(T("TransferBossToHenchman"), ref Configuration.MoveBossToHenchman, help: T("TransferBossHelp"));
                                        ConfigChanged |= Widgets.SwitchRow(T("IncludeArmory"), ref Configuration.IncludeArmory);
                                    });
+        DrawRetainerChoices();
     }
 
     private void DrawARTable()
@@ -278,6 +304,13 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                                                                                                                      if (ImGuiComponents.IconButton($"##Remove{x.Name + x.WorldId}", FontAwesomeIcon.Trash)) CharacterToRemove = x;
                                                                                                                  })
                                };
+
+        if (retainerOptionsVisible)
+            characterColumns.Insert(4, new(T("Retainer"), Width: 130, DrawCustom: (x, _) =>
+            {
+                var cid = vaultCharacters.Value?.Characters.FirstOrDefault(c => c.Name == x.Name && c.WorldId == x.WorldId)?.Id ?? 0;
+                DrawRetainerSelector(cid);
+            }));
 
         return new TableReorderable<TestyTraderCharacterData, Guid>(
                                                         "##ManualTraderTable",
@@ -325,6 +358,7 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                                                                                                                                                                                              : string.Empty, x => x.Name.ExtractText(), x => x.IsPublic && x.Unknown0 == newCharacter.DataCenterId && x.RowId != 3000 && x.RowId != 3001))
                                                                                                               newCharacter.WorldId = selectedCharacterWorld.RowId;
                                                                                                       });
+                                                            row.TableNextColumn();
                                                             row.TableNextColumn();
                                                             DrawCentered("##TraderNewCharacterAdd", () =>
                                                                                                     {
@@ -412,7 +446,56 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                                                 });
     }
 
-    private void DrawItemTab() => Widgets.Columns(16f, (220f, DrawPlansCard), (0f, DrawItemsCard));
+    private void DrawRetainerChoices()
+    {
+        Widgets.Card(T("BossRetainer"), () =>
+        {
+            var useRetainers = Configuration.UseBossRetainers == true;
+            if (Widgets.SwitchRow(T("UseBossRetainers"), ref useRetainers, help: T("UseBossRetainersHelp"), enabled: !Running))
+            {
+                Configuration.UseBossRetainers = useRetainers;
+                ConfigChanged = true;
+            }
+
+            if (!useRetainers) return;
+            if (retainerOptionsVisible) DrawRetainerSelector(Player.CID);
+            else Widgets.TextMuted(T("MogVaultUnavailable"));
+        });
+    }
+
+    private void DrawRetainerSelector(ulong cid)
+    {
+        var character = vaultCharacters.Value?.Characters.FirstOrDefault(x => x.Id == cid);
+        if (character == null)
+        {
+            Widgets.TextMuted(T("MogVaultUnavailable"));
+            return;
+        }
+        var choice = Configuration.RetainerByCharacter.GetValueOrDefault(cid);
+        var selected = character.Retainers.FirstOrDefault(x => x.Id == choice)?.Name ?? T("AutoRetainer");
+        ImGui.SetNextItemWidth(-1);
+        if (!ImGui.BeginCombo($"##retainer{cid}", selected)) return;
+        if (ImGui.Selectable(T("AutoRetainer"), choice == 0))
+        {
+            Configuration.RetainerByCharacter.Remove(cid);
+            ConfigChanged = true;
+        }
+        foreach (var retainer in character.Retainers.Where(x => !x.Unavailable))
+            if (ImGui.Selectable(retainer.Name, choice == retainer.Id))
+            {
+                Configuration.RetainerByCharacter[cid] = retainer.Id;
+                ConfigChanged = true;
+            }
+        ImGui.EndCombo();
+    }
+
+    private void DrawItemTab()
+    {
+        Widgets.Columns(16f, (220f, DrawPlansCard), (0f, DrawItemsCard));
+#if PRIVATE
+        DrawBuyerQuantities();
+#endif
+    }
 
     private void DrawPlansCard()
     {
@@ -475,8 +558,9 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
 
     private void DrawItemToolbar()
     {
+        var rowX = ImGui.GetCursorScreenPos().X;
         var rowY = ImGui.GetCursorScreenPos().Y;
-        var rowH = ImGui.GetTextLineHeight() + 16 * GlobalFontScale;
+        var rowH = ImGui.GetTextLineHeight() + 12 * GlobalFontScale;
 
         void Center(float height) => ImGui.SetCursorScreenPos(new Vector2(ImGui.GetCursorScreenPos().X, rowY + (rowH - height) / 2f));
 
@@ -498,6 +582,12 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         }
 
         ImGui.SameLine();
+        if (Widgets.Avail < Widgets.LastWidth("##itemToolbarRight"))
+        {
+            rowY += rowH + ImGui.GetStyle().ItemSpacing.Y;
+            ImGui.SetCursorScreenPos(new Vector2(rowX, rowY));
+        }
+
         Widgets.RightAligned("##itemToolbarRight", () =>
                                                    {
                                                        Center(ImGui.GetTextLineHeight());
@@ -572,21 +662,23 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
 
     private void DrawItemTable()
     {
-        using var table = ImRaii.Table("##TraderItemTable", 5, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp, new Vector2(Widgets.Avail, 0));
+        using var table = ImRaii.Table("##TraderItemTable", retainerOptionsVisible ? 6 : 5, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp, new Vector2(Widgets.Avail, 0));
         if (!table.Success) return;
 
+        var plan = ActivePlan;
+        var tradeTypeLabel = T("ColTradeType").ToUpperInvariant();
+        var tradeTypeWidth = ImGui.CalcTextSize(tradeTypeLabel).X + ImGui.GetFrameHeight() + 4 * GlobalFontScale;
         ImGui.TableSetupColumn("##enable", ImGuiTableColumnFlags.WidthFixed, 28 * GlobalFontScale);
         ImGui.TableSetupColumn(T("ColName").ToUpperInvariant());
         ImGui.TableSetupColumn(T("ColAmount").ToUpperInvariant(), ImGuiTableColumnFlags.WidthFixed, 130 * GlobalFontScale);
-        ImGui.TableSetupColumn(T("ColTradeType").ToUpperInvariant(), ImGuiTableColumnFlags.WidthFixed, 100 * GlobalFontScale);
+        ImGui.TableSetupColumn(tradeTypeLabel, ImGuiTableColumnFlags.WidthFixed, Math.Max(100 * GlobalFontScale, tradeTypeWidth));
+        if (retainerOptionsVisible) ImGui.TableSetupColumn(T("Retainer"), ImGuiTableColumnFlags.WidthFixed, 75 * GlobalFontScale);
         ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed, 32 * GlobalFontScale);
-        using (ImRaii.PushColor(ImGuiCol.Text, V2Palette.TextMuted))
-        {
-            ImGui.TableHeadersRow();
-        }
+        using var planId = ImRaii.PushId(plan.Id.ToString());
+        DrawItemTableHeader(plan.Entries, tradeTypeLabel);
 
         TradeEntry? itemToDelete = null;
-        foreach (var entry in ActivePlan.Entries)
+        foreach (var entry in plan.Entries)
         {
             var item = Svc.Data.GetExcelSheet<Item>().GetRow(entry.Id % 1_000_000);
             var name = item.GetName() + (entry.Id > 1_000_000 ? " (HQ)" : string.Empty);
@@ -617,13 +709,70 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
             ImGui.TableNextColumn();
             DrawTradeModeChip(entry);
 
+            if (retainerOptionsVisible)
+            {
+                ImGui.TableNextColumn();
+                ConfigChanged |= Widgets.Checkbox("##retainer", ref entry.UseRetainer);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(T("RetainerHelp"));
+            }
+
             ImGui.TableNextColumn();
             if (Widgets.IconButton("remove", FontAwesomeIcon.Trash, null, ButtonKind.Ghost, ImGui.GetFrameHeight() / GlobalFontScale)) itemToDelete = entry;
         }
 
         if (itemToDelete == null) return;
-        ActivePlan.Entries.Remove(itemToDelete);
+        plan.Entries.Remove(itemToDelete);
         ConfigChanged = true;
+    }
+
+    private void DrawItemTableHeader(List<TradeEntry> entries, string tradeTypeLabel)
+    {
+        using var text = ImRaii.PushColor(ImGuiCol.Text, V2Palette.TextMuted);
+        ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
+        ImGui.TableNextColumn();
+        ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
+        var enabledCount = entries.Count(entry => entry.Enabled);
+        var allEnabled = enabledCount > 0 && enabledCount == entries.Count;
+        if (Widgets.Checkbox("##allItemsEnabled", ref allEnabled, enabled: entries.Count > 0))
+        {
+            foreach (var entry in entries) entry.Enabled = allEnabled;
+            ConfigChanged = true;
+        }
+        else if (enabledCount > 0 && !allEnabled)
+        {
+            var center = (ImGui.GetItemRectMin() + ImGui.GetItemRectMax()) / 2;
+            var halfDash = new Vector2(4 * GlobalFontScale, 0);
+            ImGui.GetWindowDrawList().AddLine(center - halfDash, center + halfDash, ImGui.GetColorU32(V2Palette.Accent), 2 * GlobalFontScale);
+        }
+        if (entries.Count > 0 && ImGui.IsItemHovered())
+            ImGui.SetTooltip(T(allEnabled ? "DisableAllItems" : "EnableAllItems"));
+
+        ImGui.TableNextColumn();
+        ImGui.TableHeader(T("ColName").ToUpperInvariant());
+        ImGui.TableNextColumn();
+        ImGui.TableHeader(T("ColAmount").ToUpperInvariant());
+        ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(tradeTypeLabel);
+        ImGui.SameLine(0, 4 * GlobalFontScale);
+        if (Widgets.IconButton("allTradeTypes", FontAwesomeIcon.Cog, T("SetAllTradeTypes"),
+                size: ImGui.GetFrameHeight() / GlobalFontScale, enabled: entries.Count > 0))
+            ImGui.OpenPopup("##allTradeTypes");
+
+        var commonMode = entries.Count > 0 && entries.All(entry => entry.Mode == entries[0].Mode) ? entries[0].Mode : (TradeMode?)null;
+        if (DrawTradeModePopup("##allTradeTypes", commonMode) is { } mode)
+        {
+            foreach (var entry in entries) entry.Mode = mode;
+            ConfigChanged = true;
+        }
+
+        if (retainerOptionsVisible)
+        {
+            ImGui.TableNextColumn();
+            ImGui.TableHeader(T("Retainer"));
+        }
+        ImGui.TableNextColumn();
+        ImGui.TableHeader("##remove");
     }
 
     private void DrawTradeModeChip(TradeEntry entry)
@@ -635,17 +784,24 @@ public class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         if (ImGui.InvisibleButton("##tradeModeChip", ImGui.GetItemRectSize())) ImGui.OpenPopup("##tradeMode");
         if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
 
-        using var popup = ImRaii.Popup("##tradeMode");
-        if (!popup) return;
+        if (DrawTradeModePopup("##tradeMode", entry.Mode) is { } mode)
+        {
+            entry.Mode = mode;
+            ConfigChanged = true;
+        }
+    }
+
+    private TradeMode? DrawTradeModePopup(string popupId, TradeMode? selectedMode)
+    {
+        using var popup = ImRaii.Popup(popupId);
+        if (!popup) return null;
 
         foreach (var mode in Enum.GetValues<TradeMode>())
         {
             using var color = ImRaii.PushColor(ImGuiCol.Text, TradeModeColor(mode));
-            if (!ImGui.Selectable(T($"Trade{mode}"), mode == entry.Mode)) continue;
-
-            entry.Mode    = mode;
-            ConfigChanged = true;
+            if (ImGui.Selectable(T($"Trade{mode}"), mode == selectedMode)) return mode;
         }
+        return null;
     }
 
     private static Vector4 TradeModeColor(TradeMode mode) => mode switch

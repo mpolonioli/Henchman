@@ -51,7 +51,7 @@ internal static class WorldTasks
     }
 
     internal static async Task<IGameObject?> GetNearestMobByNameId(uint nameId, bool moveOnTimeout = false, CancellationToken token = default)
-            => await ObjectTasks.GetNearestMobByNameId(nameId, moveOnTimeout, token);
+            => await ObjectTasks.GetNearestMobByNameId(nameId, moveOnTimeout, token, static mob => mob.IsInAttackRange());
 
     internal static Task<bool> IsPlayerInObjectRange(uint baseId, float distance = 5f)
     {

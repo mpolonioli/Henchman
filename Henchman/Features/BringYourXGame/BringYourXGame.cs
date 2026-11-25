@@ -62,21 +62,10 @@ public class BringYourXGame : Module
             TaskLog.Verbose($"Looking for A-Rank in: {territory.Key} - {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(territory.Key).PlaceName.Value.Name.ExtractText()}");
             if (Player.TerritoryId != territory.Key)
             {
-                var closestAetheryte = GetAetheryte(territory.Key, territory.Value[0]);
-
-                if (closestAetheryte > 0)
-                    await TeleportTo(closestAetheryte, token);
-                else
-                {
-                    ErrorThrowIf(closestAetheryte == 0 || !IsAetheryteUnlocked(closestAetheryte),
-                                 $"You aren't attuned to any Aetheryte for the territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(territory.Key).PlaceName.Value.Name.ExtractText()} ({territory.Key})");
-                }
-
-                // TODO: Switch to MappingTheRealm once/if ever released.
-                if (Player.TerritoryId == 478) await MoveToNextZone(new Vector3(164f, 207f, 129f), 399, token);
+                await TravelToTerritory(territory.Key, territory.Value[0], token);
             }
 
-            await RoamUntilTargetNearby(territory.Value, int.MaxValue, false, true, 10, token);
+            await RoamUntilTargetNearby(territory.Value, int.MaxValue, false, true, "Scanning for A-Ranks", 10, token);
         }
 
         Chat.Info("Completed all selected mob A-Rank territories!");
@@ -100,21 +89,11 @@ public class BringYourXGame : Module
                     break;
                 }
 
-                var closestAetheryte = GetAetheryte(huntMark.TerritoryId, markPosition);
-
-                if (closestAetheryte > 0)
-                    await TeleportTo(closestAetheryte, token);
-                else
-                {
-                    ErrorThrowIf(closestAetheryte == 0 || !IsAetheryteUnlocked(closestAetheryte),
-                                 $"You aren't attuned to any Aetheryte for the Hunt Marks territory {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(huntMark.TerritoryId).PlaceName.Value.Name.ExtractText()} ({huntMark.TerritoryId})");
-                }
-
-                // TODO: Switch to MappingTheRealm once/if ever released.
-                if (Player.TerritoryId == 478) await MoveToNextZone(new Vector3(164f, 207f, 129f), 399, token);
+                await TravelToTerritory(huntMark.TerritoryId, markPosition, token);
             }
 
-            if (!await RoamUntilTargetNearby(huntMark.Positions, huntMark.BNpcNameRowId, false, C.DetourForARanks, token: token))
+            if (!await RoamUntilTargetNearby(huntMark.Positions, huntMark.BNpcNameRowId, false, C.DetourForARanks,
+                                             $"Searching for B-rank {huntMark.Name}", token: token))
             {
                 retries++;
                 continue;

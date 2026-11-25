@@ -11,4 +11,7 @@ public class RetainerCharacter
     public RetainerDetails.RetainerPersonality Personality = RetainerDetails.RetainerPersonality.Polite;
     public (byte DenseIndex, byte RealIndex)   PresetId    = (255, 255);
     public RetainerDetails.RetainerRace        Race;
+
+    public static string NormalizeName(string name) =>
+            name.Length == 0 ? name : char.ToUpperInvariant(name[0]) + name[1..].ToLowerInvariant();
 }

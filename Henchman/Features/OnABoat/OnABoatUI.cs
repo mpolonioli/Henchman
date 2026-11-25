@@ -43,6 +43,7 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                                                                                                                                          if (!Configuration.EnableCharacterForOCFishing.TryAdd(x.CID, false))
                                                                                                                                          {
                                                                                                                                              var isEnabled = Configuration.EnableCharacterForOCFishing[x.CID];
+                                                                                                                                             ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
                                                                                                                                              if (Widgets.Checkbox($"##ocFishing{x.CID}", ref isEnabled))
                                                                                                                                              {
                                                                                                                                                  Configuration.EnableCharacterForOCFishing[x.CID] = isEnabled;
@@ -73,12 +74,12 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
     public override Action? Help => () =>
                                     {
                                         ImGui.Text(T("HelpText"));
-                                        DrawRequirements(Requirements);
                                     };
 
     public override List<(string pluginName, bool mandatory)> Requirements =>
     [
             (IPCNames.vnavmesh, true),
+            (IPCNames.MappingTheRealm, true),
             (IPCNames.Lifestream, true),
             (IPCNames.WahTools, true),
             (IPCNames.AutoRetainer, false),
@@ -92,13 +93,6 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
     public override string? Summary => string.Format(T("SummaryCharacters"), Configuration.OCFishingHandleAR
                                                                                      ? Configuration.EnableCharacterForOCFishing.Count(x => x.Value)
                                                                                      : Configuration.GetManualCharacters().Count);
-
-    public override Action? ActionBarInfo => () =>
-                                             {
-                                                 Widgets.Dot(Feature.IsRegistrationOpen ? V2Palette.Success : V2Palette.TextMuted, 8f);
-                                                 ImGui.SameLine(0, 10 * GlobalFontScale);
-                                                 Widgets.TextSoft(VoyageTimer());
-                                             };
 
     [Keybind("On A Boat - Start")]
     public void Start()
@@ -118,13 +112,8 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
             Configuration.SellAtLocalVendor = false;
         }
 
-        Widgets.Columns(16f, (0f, () =>
-                                  {
-                                      DrawModeCard();
-                                      DrawCharactersCard();
-                                      DrawAfterVoyageCard();
-                                  }),
-                        (262f, () => Widgets.RequirementsCard(this)));
+        Widgets.Grid(2, 12f, [DrawModeCard, DrawAfterVoyageCard]);
+        DrawCharactersCard();
 
         if (ConfigChanged) SaveConfig(Configuration);
     }
@@ -157,7 +146,7 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
         return string.Format(T("NextVoyageFmt"), waitTime.Hours, waitTime.Minutes, waitTime.Seconds);
     }
 
-    private void DrawModeCard()
+    private void DrawModeCard(float width)
     {
         Widgets.Card(T("Mode"), () =>
                                 {
@@ -180,7 +169,14 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                                     ImGui.SetNextItemWidth(Widgets.Avail);
                                     ConfigChanged |= ImGui.InputInt("##fisherMaxLevel", ref Configuration.MaxLevel);
                                     ImGui.Unindent(16 * GlobalFontScale);
-                                });
+                                }, width, DrawVoyageTimer);
+    }
+
+    private void DrawVoyageTimer()
+    {
+        Widgets.Dot(Feature.IsRegistrationOpen ? V2Palette.Success : V2Palette.TextMuted, 8f);
+        ImGui.SameLine(0, 8 * GlobalFontScale);
+        Widgets.TextSoft(VoyageTimer());
     }
 
     private void DrawCharactersCard()
@@ -315,7 +311,7 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                                           });
     }
 
-    private void DrawAfterVoyageCard()
+    private void DrawAfterVoyageCard(float width)
     {
         var arLoaded = SubscriptionManager.IsInitialized(IPCNames.AutoRetainer);
         Widgets.Card(T("AfterVoyage"), () =>
@@ -332,7 +328,7 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                                            HelpMarker(T("DiscardProviderHelp"));
                                            ConfigChanged |= Widgets.Segmented("boatDiscardProvider", ref Configuration.UseFeeshDiscard, [(false, "AutoRetainer"), (true, "WahTools (Feesh)")], Widgets.Avail);
                                            ImGui.Unindent(16 * GlobalFontScale);
-                                       });
+                                       }, width);
     }
 
     private static void DrawFittedTable(string id, int rows, Action drawTable)

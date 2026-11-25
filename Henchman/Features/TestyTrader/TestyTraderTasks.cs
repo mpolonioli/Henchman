@@ -225,6 +225,35 @@ internal static class TestyTraderTasks
     internal static Dictionary<uint, int> GetCrystalInventory() =>
             Enumerable.Range(2, 18).ToDictionary(id => (uint)id, id => InventoryHelper.GetInventoryItemCount((uint)id));
 
+    internal static unsafe Dictionary<uint, uint> GetCurrentInventoryExact()
+    {
+        Dictionary<uint, uint> items = [];
+        foreach (var type in InventoryHelper.MainInventory)
+        {
+            var container = InventoryManager.Instance()->GetInventoryContainer(type);
+            for (var slot = 0; slot < container->Size; slot++)
+            {
+                var item = container->GetInventorySlot(slot);
+                if (item->ItemId == 0) continue;
+                var id = item->ItemId + (item->IsHighQuality() ? 1_000_000u : 0u);
+                items[id] = items.GetValueOrDefault(id) + (uint)item->Quantity;
+            }
+        }
+        foreach (var crystal in GetCrystalInventory()) items[crystal.Key] = (uint)crystal.Value;
+        return items;
+    }
+
+    internal static void RecordReceipts(Dictionary<uint, uint> receipts, Dictionary<uint, uint> before, int oldGil)
+    {
+        foreach (var item in GetCurrentInventoryExact())
+        {
+            var gained = (long)item.Value - before.GetValueOrDefault(item.Key);
+            if (gained > 0) receipts[item.Key] = receipts.GetValueOrDefault(item.Key) + (uint)gained;
+        }
+        var gilGained = (long)InventoryHelper.GetInventoryItemCount(1) - oldGil;
+        if (gilGained > 0) receipts[1] = receipts.GetValueOrDefault(1u) + (uint)gilGained;
+    }
+
     internal static void LimitCrystalsToReceiverSpace(Dictionary<uint, uint> tradeList, Dictionary<uint, int> receiverCrystals)
     {
         foreach (var itemId in tradeList.Keys.Where(id => id is >= 2 and <= 19).ToArray())

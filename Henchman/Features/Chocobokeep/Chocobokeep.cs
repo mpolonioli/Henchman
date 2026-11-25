@@ -30,19 +30,10 @@ internal class Chocobokeep : Module
 
     internal async Task UnlockChocobokeep(ChocobokeepData keep, CancellationToken token = default)
     {
-        var closestAetheryte = GetAetheryte(keep.TerritoryId, keep.Location);
-        if (closestAetheryte > 0 && !IsAetheryteUnlocked(closestAetheryte))
-            FullWarning($"You are not attuned to Aetheryte {closestAetheryte} in {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(keep.TerritoryId).PlaceName}");
-        else if (closestAetheryte == 0)
-            FullWarning($"There is no Aetheryte in {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(keep.TerritoryId).PlaceName}. But a Reroute hasn't implemented yet!");
-        else
-        {
-            await TeleportTo(closestAetheryte, token);
-            await MoveToStationaryObject(keep.Location, keep.Id, true, 2f, token);
-            await InteractWithByBaseId(keep.Id, token);
-            await WaitUntilAsync(() => TrySelectSpecificEntry(Svc.Data.GetExcelSheet<Addon>()
-                                                                 .GetRow(622)
-                                                                 .Text.ExtractText()), "SelectString 'Nothing'", token);
-        }
+        await TravelToTerritory(keep.TerritoryId, keep.Location, token, keep.Id);
+        await InteractWithByBaseId(keep.Id, token);
+        await WaitUntilAsync(() => TrySelectSpecificEntry(Svc.Data.GetExcelSheet<Addon>()
+                                                             .GetRow(622)
+                                                             .Text.ExtractText()), "SelectString 'Nothing'", token);
     }
 }

@@ -41,9 +41,6 @@
   "Amount":                     "인원 수",
   "Ventures":                   "벤처",
   "AssignExplorationDescription": "벤처가 3개 이상이면 새 리테이너를 첫 탐사에 보냅니다.",
-  "RetainerNames":              "리테이너 이름",
-  "SlotsUsed":                  "슬롯 {0}/{1} 사용 중",
-  "NamesRandom":                "모든 슬롯을 채우는 동안 이름은 무작위입니다.",
   "RetainerDetails":            "리테이너 상세",
   "Random":                     "무작위"
 }
