@@ -125,8 +125,13 @@ public partial class TestyTrader
                                 var currentPosition = Player.Position;
                                 var currentTerritory = Player.TerritoryId;
                                 var currentWard = GetOutdoorHousingWard(currentTerritory);
-                                Lifestream.ChangeWorld.Invoke(tradingWorld);
-                                await WaitWhileAsync(() => Lifestream.IsBusy.Invoke(), "Waiting for world change", token);
+                                ErrorThrowIf(!Lifestream.ChangeWorld.Invoke(tradingWorld), $"Lifestream rejected the world change to {tradingWorld}.");
+                                await WaitUntilAsync(() => Lifestream.IsBusy.Invoke() || tradingWorld.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase),
+                                                     $"Waiting for world change to {tradingWorld} to start", token, TimeSpan.FromSeconds(30));
+                                await WaitWhileAsync(() => Lifestream.IsBusy.Invoke(), $"Waiting for world change to {tradingWorld}", token);
+                                await WaitUntilAsync(() => Player.Available && !Player.IsBusy && IsScreenAndPlayerReady() &&
+                                                           tradingWorld.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase),
+                                                     $"Waiting for arrival on {tradingWorld}", token, TimeSpan.FromSeconds(30));
                                 if (currentWard > 0)
                                     await P!.Navigator.PathToHousingAsync(currentTerritory, currentPosition, currentWard, token);
                                 else

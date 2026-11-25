@@ -13,6 +13,7 @@
   "ImportFromClipboard":   "Aus Zwischenablage importieren",
   "ImportHelp":            "Importiere mehrere Charaktere im folgenden Format:\n[Name1|Welt1,Name2|Welt2,Name3|Welt3]",
   "AddItem":               "Gegenstand hinzufügen",
+  "AddAll":                "Alle hinzufügen",
   "SearchHint":            "Suchen",
   "AllCategories":         "Alle Kategorien",
   "Reset":                 "Zurücksetzen",

@@ -13,6 +13,7 @@
   "ImportFromClipboard":   "从剪贴板导入",
   "ImportHelp":            "通过以下格式导入多个角色:\n[名称1|世界1,名称2|世界2,名称3|世界3]",
   "AddItem":               "添加物品",
+  "AddAll":                "全部添加",
   "SearchHint":            "搜索",
   "AllCategories":         "所有分类",
   "Reset":                 "重置",

@@ -13,6 +13,7 @@
   "ImportFromClipboard":   "從剪貼簿匯入",
   "ImportHelp":            "以下列格式匯入多個角色：\n[名稱1|伺服器1,名稱2|伺服器2,名稱3|伺服器3]",
   "AddItem":               "新增物品",
+  "AddAll":                "全部新增",
   "SearchHint":            "搜尋",
   "AllCategories":         "所有分類",
   "Reset":                 "重設",

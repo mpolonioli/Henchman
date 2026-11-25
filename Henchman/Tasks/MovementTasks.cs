@@ -570,27 +570,44 @@ internal static class MovementTasks
         await WaitUntilAsync(() => Vnavmesh.NavIsReady.Invoke(), "Wait for VNav/Player", token);
         foreach (var point in path)
         {
-            if (C.UseMount && Player.DistanceTo(point) > C.MinMountDistance)
-                await Mount(token);
-
-            if (!Player.Mounted && Player.DistanceTo(point) > C.MinRunDistance) UseSprint();
-
-#if DEBUG || PRIVATE
-            ErrorThrowIf(!await Vnavmesh.TryStartSimpleMoveAsync(point, Player.Mounted && Player.CanFly, token), $"Could not find path from {Player.Position} to {point}");
-#else
-            if (WarningIf(!await Vnavmesh.TryStartSimpleMoveAsync(point, Player.Mounted && Player.CanFly, token),
-                          $"Could not find path from {Player.Position} to {point}. Skipping to next!"))
-                continue;
-#endif
-            await WaitUntilAsync(() => Vnavmesh.PathIsRunning.Invoke(), "Wait for pathing to start", token);
+            token.ThrowIfCancellationRequested();
+            bool InScanRange() => Player.DistanceTo(point.ToVector2()) < stopDistance;
 
             var foundARank = false;
-            await WaitUntilAsync(() =>
+            if (!InScanRange())
+            {
+                if (C.UseMount && Player.DistanceTo(point) > C.MinMountDistance)
+                    await Mount(token);
+
+                if (!Player.Mounted && Player.DistanceTo(point) > C.MinRunDistance) UseSprint();
+
+                TaskLog.Verbose($"Roaming from {Player.Position} to scan point {point}.");
+#if DEBUG || PRIVATE
+                ErrorThrowIf(!await Vnavmesh.TryStartSimpleMoveAsync(point, Player.Mounted && Player.CanFly, token), $"Could not find path from {Player.Position} to {point}");
+#else
+                if (WarningIf(!await Vnavmesh.TryStartSimpleMoveAsync(point, Player.Mounted && Player.CanFly, token),
+                              $"Could not find path from {Player.Position} to {point}. Skipping to next!"))
+                    continue;
+#endif
+                var noProgress = MakePositionStallDetector(TimeSpan.FromSeconds(6));
+                var stalled    = false;
+                await WaitUntilAsync(() =>
+                {
+                    foundARank = checkARanks && FindNearbyARank() is not null;
+                    if (foundARank || InScanRange()) return true;
+                    if (!Vnavmesh.SimpleMovePathfindInProgress.Invoke() && !Vnavmesh.PathIsRunning.Invoke()) return true;
+                    return stalled = noProgress();
+                }, searchDescription, token);
+                await Vnavmesh.StopMovementAsync();
+                if (stalled)
+                    TaskLog.Warning($"No movement progress near {Player.Position} while approaching scan point {point}. Skipping to the next point.");
+                else
+                    WarningIf(!foundARank && !InScanRange(), $"Path ended before reaching scan range of {point}.");
+            }
+            else
             {
                 foundARank = checkARanks && FindNearbyARank() is not null;
-                return foundARank || Player.DistanceTo(point.ToVector2()) < stopDistance;
-            }, searchDescription, token);
-            await Vnavmesh.StopMovementAsync();
+            }
 
             if (foundARank && FindNearbyARank() is { } detourTarget)
             {

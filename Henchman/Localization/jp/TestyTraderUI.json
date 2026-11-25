@@ -13,6 +13,7 @@
   "ImportFromClipboard":   "クリップボードからインポート",
   "ImportHelp":            "以下の形式で複数のキャラクターをインポートできます：\n[名前1|ワールド1,名前2|ワールド2,名前3|ワールド3]",
   "AddItem":               "アイテムを追加",
+  "AddAll":                "すべて追加",
   "SearchHint":            "検索",
   "AllCategories":         "すべてのカテゴリー",
   "Reset":                 "リセット",

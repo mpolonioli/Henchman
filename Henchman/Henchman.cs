@@ -206,7 +206,17 @@ public class Henchman : IDalamudPlugin
                                     },
                                     () => StatusHud.IsOpen = !StatusHud.IsOpen,
                                     categoryColors.ToDictionary(kv => (Enum)kv.Key, kv => kv.Value),
-                                    changelog: [new("4.0.0.2",
+                                    changelog: [new("4.0.0.4",
+                                                    [
+                                                            "A-rank roaming now scans within 50 yalms of saved spawn points, up from 10.",
+                                                            "Hunt roaming skips to the next scan point when movement stalls.",
+                                                            "Testy Trader can add all tradable items from the selected category to the active trade plan.",
+                                                            "Fixed a Testy Trader race that could start the return route before the boss's world visit had finished.",
+                                                            "Added an Export Log button to every feature for easier troubleshooting."
+                                                    ]),
+                                                new("4.0.0.3",
+                                                    ["Fixed Bring Your A/B Game and hunt searches getting stuck waiting for pathing after arriving at a scan point."]),
+                                                new("4.0.0.2",
                                                     [
                                                             "Added release notes on update, with an opt-out checkbox and plugin-icon access.",
                                                             "Improved Retainer Vocate name editing and rejected-name errors.",
@@ -221,7 +231,10 @@ public class Henchman : IDalamudPlugin
                                                             "Fixed hunts timing out when the dismount action landed the mount but left the character mounted.",
                                                             "Categories open without a default feature and remember your choice until plugin reload.",
                                                             "Testy Trader supports retainer stock through optional MogVault, trade capacity checks, and housing ward travel."
-                                                    ])]);
+                                                    ])])
+        {
+            EnableSupportLogExport = true
+        };
         StatusHud = new StatusHud(Name, () => P!.MainWindow.IsOpen = true, MainWindow.State);
 
         WindowSystem.AddWindow(MainWindow);

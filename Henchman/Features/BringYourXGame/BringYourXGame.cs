@@ -65,7 +65,7 @@ public class BringYourXGame : Module
                 await TravelToTerritory(territory.Key, territory.Value[0], token);
             }
 
-            await RoamUntilTargetNearby(territory.Value, int.MaxValue, false, true, "Scanning for A-Ranks", 10, token);
+            await RoamUntilTargetNearby(territory.Value, int.MaxValue, false, true, "Scanning for A-Ranks", 50f, token);
         }
 
         Chat.Info("Completed all selected mob A-Rank territories!");

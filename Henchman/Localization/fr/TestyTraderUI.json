@@ -13,6 +13,7 @@
   "ImportFromClipboard":   "Importer depuis le presse-papiers",
   "ImportHelp":            "Importez plusieurs personnages avec le format suivant :\n[Nom1|Monde1,Nom2|Monde2,Nom3|Monde3]",
   "AddItem":               "Ajouter un objet",
+  "AddAll":                "Tout ajouter",
   "SearchHint":            "Rechercher",
   "AllCategories":         "Toutes les catégories",
   "Reset":                 "Réinitialiser",

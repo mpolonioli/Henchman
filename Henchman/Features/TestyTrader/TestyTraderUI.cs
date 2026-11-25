@@ -599,8 +599,40 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                                                        Center(rowH);
                                                        if (Widgets.Button($"{T("AddItem")}##addItem", ButtonKind.Primary, FontAwesomeIcon.Plus))
                                                            ImGui.OpenPopup("##addItemPopup");
+                                                       if (selectedSearchCategory is { } selected)
+                                                       {
+                                                           ImGui.SameLine();
+                                                           Center(rowH);
+                                                           if (Widgets.Button($"{T("AddAll")}##addCategoryItems", ButtonKind.Secondary))
+                                                               AddCategoryItems(selected.RowId);
+                                                       }
                                                        DrawAddItemPopup();
                                                    }, rowY);
+    }
+
+    private void AddCategoryItems(uint categoryId)
+    {
+        var plan = ActivePlan;
+        var contained = plan.Entries.Select(x => x.Id).ToHashSet();
+        foreach (var entry in expandedItems)
+        {
+            if (entry.Item.ItemSearchCategory.RowId == categoryId)
+                AddTradeEntry(plan, contained, entry.RowId);
+        }
+    }
+
+    private static void AddTradeEntry(TradeList plan, HashSet<uint> contained, uint itemId)
+    {
+        if (!contained.Add(itemId)) return;
+
+        plan.Entries.Add(new TradeEntry
+                         {
+                                 Id      = itemId,
+                                 Amount  = 0,
+                                 Mode    = TradeMode.Give,
+                                 Enabled = true
+                         });
+        ConfigChanged = true;
     }
 
     private void DrawAddItemPopup()
@@ -611,7 +643,8 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
         Widgets.SearchField("##addItemSearch", ref Search, T("SearchHint"), 420 * GlobalFontScale);
 
-        var contained     = ActivePlan.Entries.Select(x => x.Id).ToHashSet();
+        var plan          = ActivePlan;
+        var contained     = plan.Entries.Select(x => x.Id).ToHashSet();
         var filteredItems = expandedItems.Where(x => MatchesFilter(x.Item, x.DisplayName)).ToList();
 
         using var list = ImRaii.Child("##addItemList", new Vector2(420 * GlobalFontScale, 320 * GlobalFontScale));
@@ -634,20 +667,7 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                 }
 
                 if (ImGui.Selectable($"{entry.DisplayName}##{entry.RowId}", contained.Contains(entry.RowId), ImGuiSelectableFlags.DontClosePopups))
-                {
-                    if (!contained.Contains(entry.RowId))
-                    {
-                        ActivePlan.Entries.Add(new TradeEntry
-                                               {
-                                                       Id      = entry.RowId,
-                                                       Amount  = 0,
-                                                       Mode    = TradeMode.Give,
-                                                       Enabled = true
-                                               });
-                    }
-
-                    ConfigChanged = true;
-                }
+                    AddTradeEntry(plan, contained, entry.RowId);
 
                 GameItemTooltip.ShowOnHover(entry.RowId);
             }

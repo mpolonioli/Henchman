@@ -13,6 +13,7 @@
   "ImportFromClipboard":   "클립보드에서 가져오기",
   "ImportHelp":            "다음 형식으로 여러 캐릭터를 가져올 수 있습니다:\n[이름1|월드1,이름2|월드2,이름3|월드3]",
   "AddItem":               "아이템 추가",
+  "AddAll":                "모두 추가",
   "SearchHint":            "검색",
   "AllCategories":         "모든 카테고리",
   "Reset":                 "초기화",
