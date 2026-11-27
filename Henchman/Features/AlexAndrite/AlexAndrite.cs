@@ -326,6 +326,8 @@ internal class AlexAndrite : Module
         Deciphered:
         await WaitUntilAsync(() => GetTreasureRank() > 0 && GetDecipheredMapCount() > 0,
                              "Decipher map", token, TimeSpan.FromSeconds(10));
+        await WaitUntilAsync(() => Player.Available && !Player.IsBusy && IsScreenAndPlayerReady(),
+                             "Wait for travel after deciphering", token, TimeSpan.FromSeconds(10));
     }
 
     internal static async Task GoToTreasure(CancellationToken token = default)

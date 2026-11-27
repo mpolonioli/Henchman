@@ -308,8 +308,7 @@ internal static class MovementTasks
     {
         token.ThrowIfCancellationRequested();
         using var scope = new TaskDescriptionScope($"Move To Object {baseId}");
-        if (Player.DistanceTo(interactablePosition) <= distance) return;
-        // Keep stopAtDistance for private callers; MTR uses the game's interaction range.
+        // Keep the legacy distance arguments for private callers. MappingTheRealm checks live interaction range.
         await P!.Navigator.PathToInteractableAsync(Player.TerritoryId, interactablePosition, baseId, token);
     }
 

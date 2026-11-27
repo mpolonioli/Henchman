@@ -206,7 +206,9 @@ public class Henchman : IDalamudPlugin
                                     },
                                     () => StatusHud.IsOpen = !StatusHud.IsOpen,
                                     categoryColors.ToDictionary(kv => (Enum)kv.Key, kv => kv.Value),
-                                    changelog: [new("4.0.0.4",
+                                    changelog: [new("4.0.0.5",
+                                                    ["Alex Andrite now waits for the character to be ready to travel after deciphering a map."]),
+                                                new("4.0.0.4",
                                                     [
                                                             "A-rank roaming now scans within 50 yalms of saved spawn points, up from 10.",
                                                             "Hunt roaming skips to the next scan point when movement stalls.",
