@@ -56,16 +56,14 @@ public class BringYourXGame : Module
 
     private static async Task FarmARank(Dictionary<uint, List<Vector3>> ARankPositions, CancellationToken token = default)
     {
+        const float scanRadius = 50f;
         token.ThrowIfCancellationRequested();
+        P!.Navigator.RequireAreaRouting();
         foreach (var territory in ARankPositions)
         {
             TaskLog.Verbose($"Looking for A-Rank in: {territory.Key} - {Svc.Data.GetExcelSheet<TerritoryType>().GetRow(territory.Key).PlaceName.Value.Name.ExtractText()}");
-            if (Player.TerritoryId != territory.Key)
-            {
-                await TravelToTerritory(territory.Key, territory.Value[0], token);
-            }
-
-            await RoamUntilTargetNearby(territory.Value, int.MaxValue, false, true, "Scanning for A-Ranks", 50f, token);
+            if (territory.Value.Count > 0)
+                await RoamUntilTargetNearby(territory.Key, territory.Value, int.MaxValue, false, true, "Scanning for A-Ranks", scanRadius, token);
         }
 
         Chat.Info("Completed all selected mob A-Rank territories!");
@@ -74,6 +72,8 @@ public class BringYourXGame : Module
 
     private static async Task FarmBRank(HuntMark huntMark, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
+        P!.Navigator.RequireAreaRouting();
         var retries = 0;
         while (true)
         {
@@ -81,19 +81,16 @@ public class BringYourXGame : Module
             ErrorThrowIf(retries == 3, "Emergency Stop. Player already died three times");
 
             TaskLog.Debug($"Try: {retries}");
-            if (Player.TerritoryId != huntMark.TerritoryId)
+            var detourForARanks = C.DetourForARanks;
+            var scanRadius = HuntScanRadius(detourForARanks);
+            if (huntMark.Positions.Count == 0)
             {
-                if (!huntMark.Positions.TryGetFirst(out var markPosition))
-                {
-                    FullError($"HuntMark {huntMark.Name} has no valid position!");
-                    break;
-                }
-
-                await TravelToTerritory(huntMark.TerritoryId, markPosition, token);
+                FullError($"HuntMark {huntMark.Name} has no valid position!");
+                break;
             }
 
-            if (!await RoamUntilTargetNearby(huntMark.Positions, huntMark.BNpcNameRowId, false, C.DetourForARanks,
-                                             $"Searching for B-rank {huntMark.Name}", token: token))
+            if (!await RoamUntilTargetNearby(huntMark.TerritoryId, huntMark.Positions, huntMark.BNpcNameRowId, false, detourForARanks,
+                                             $"Searching for B-rank {huntMark.Name}", scanRadius, token))
             {
                 retries++;
                 continue;

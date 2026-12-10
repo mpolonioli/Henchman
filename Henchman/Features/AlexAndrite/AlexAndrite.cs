@@ -75,18 +75,22 @@ internal class AlexAndrite : Module
         var completed = 0;
         while (mapsToFarm == 0 || completed < mapsToFarm)
         {
+            var restocking = false;
             var decipheredMaps = GetDecipheredMapCount();
             ErrorThrowIf(decipheredMaps < 0, "Key items are not loaded; cannot check for a deciphered Alexandrite Map.");
             if (decipheredMaps == 0)
             {
                 ErrorThrowIf(GetTreasureRank() != 0, "Finish the currently deciphered treasure map before farming Alexandrite Maps.");
-                var retrievedFromSaddlebag = false;
-                if (InventoryHelper.GetInventoryItemCount(MapItemId) == 0)
+                if (InventoryHelper.GetInventoryItemCount(MapItemId) == 0 &&
+                    !(useSaddlebag && await RetrieveFromSaddlebag(token)))
                 {
-                    if (useSaddlebag && await RetrieveFromSaddlebag(token)) retrievedFromSaddlebag = true;
-                    else if (completed < heldMapsToFinish)
+                    if (completed < heldMapsToFinish)
                         ErrorThrow("A map held at startup is no longer available.");
-                    else if (GetPoetics() >= MapCost) await ObtainMap(token);
+                    else if (GetPoetics() >= MapCost)
+                    {
+                        await ObtainMap(token);
+                        restocking = true;
+                    }
                     else if (farmPoetics)
                     {
                         await EarnPoetics(selectedDuty, token);
@@ -95,7 +99,7 @@ internal class AlexAndrite : Module
                     else break;
                 }
 
-                if (completed >= heldMapsToFinish && useSaddlebag && CanUseSaddlebag() && !retrievedFromSaddlebag &&
+                if (restocking && useSaddlebag && CanUseSaddlebag() &&
                     !HasMapInSaddlebag() && GetPoetics() >= MapCost &&
                     (mapsToFarm == 0 || completed + 1 < mapsToFarm))
                 {
@@ -119,7 +123,7 @@ internal class AlexAndrite : Module
 
             ErrorThrowIf(GetDecipheredMapCount() != 1 || GetTreasureRank() == 0,
                          "Expected one deciphered Alexandrite Map with a valid location.");
-            if (completed >= heldMapsToFinish && useSaddlebag && HasMapInSaddlebag() &&
+            if (restocking && useSaddlebag && HasMapInSaddlebag() &&
                 InventoryHelper.GetInventoryItemCount(MapItemId) == 0 &&
                 GetPoetics() >= MapCost && (mapsToFarm == 0 || completed + 2 < mapsToFarm))
                 await ObtainMap(token);

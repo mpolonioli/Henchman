@@ -18,9 +18,6 @@ public class Configuration
 
     public bool DetourForARanks  = false;
     public bool DiscardOldBills  = false;
-    public int  MinMountDistance = 50;
-    public int  MinRunDistance   = 20;
-    public uint MountId          = 1;
 
     public bool                             ReturnOnceDone = false;
     public Lifestream.LifestreamDestination ReturnTo       = Lifestream.LifestreamDestination.Home;
@@ -31,6 +28,4 @@ public class Configuration
 
     public UiLanguage UILanguage             = UiLanguage.English;
     public bool           UseChocoboInFights = false;
-    public bool           UseMount           = true;
-    public bool           UseMountRoulette   = true;
 }

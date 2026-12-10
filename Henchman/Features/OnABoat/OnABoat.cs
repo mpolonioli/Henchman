@@ -241,7 +241,7 @@ internal class OnABoat : Module
         if (Configuration!.SellAfterVoyage && Configuration!.SellAtLocalVendor &&
             !(Configuration.DiscardAfterVoyage && Configuration.UseFeeshDiscard) && SubscriptionManager.IsInitialized(IPCNames.AutoRetainer))
         {
-            await MoveToStationaryObject(PositionMerchantMender, BaseIdMerchantMender, token: token);
+            await P!.Navigator.PathToInteractableAsync(Player.TerritoryId, PositionMerchantMender, BaseIdMerchantMender, token);
             unsafe
             {
                 UIModule.Instance()->SendChatCommand("/ays itemsell");

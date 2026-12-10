@@ -1,10 +1,5 @@
 {
   "HelpText":              "実装されているすべての機能で使用される一般設定です。",
-  "UseMount":              "マウントを使用",
-  "UseMountRoulette":      "マウントルーレットを使用",
-  "Mount":                 "マウント",
-  "MountDistance":         "この距離を超えたらマウントする：",
-  "RunDistance":           "この距離を超えたら走る：",
   "ReturnOnceDone":        "機能完了後に戻る：",
   "AutoRotationPlugin":    "オートローテーションプラグイン：",
   "UseChocoboCompanion":   "チョコボコンパニオンを使用",
@@ -12,7 +7,6 @@
   "UILanguage":            "UI言語：",
   "Description":           "すべての機能で使用される一般設定です。",
   "SectionInterface":      "インターフェース",
-  "SectionTravel":         "移動",
   "SectionFinish":         "機能の完了時",
   "SectionCombat":         "戦闘",
   "ReturnDestination":     "戻り先"

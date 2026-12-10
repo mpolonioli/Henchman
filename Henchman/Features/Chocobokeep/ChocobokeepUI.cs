@@ -15,6 +15,9 @@ namespace Henchman.Features.Chocobokeep;
 internal class ChocobokeepUI : ModuleUI
 {
     private readonly Chocobokeep feature = new();
+    private readonly Cached<(int Unlocked, int Total)> summaryProgress;
+
+    public ChocobokeepUI() => summaryProgress = new(Progress, TimeSpan.FromMilliseconds(250));
 
     private         bool            hideUnlocked;
     public override string          Name     => "Chocobokeep";
@@ -47,26 +50,28 @@ internal class ChocobokeepUI : ModuleUI
     {
         get
         {
-            var (unlocked, total) = Progress();
+            var (unlocked, total) = summaryProgress.Value;
             return string.Format(T("SummaryUnlocked"), unlocked, total);
         }
     }
 
     public override void Draw()
     {
-        DrawProgressCard();
-        DrawStandsCard();
+        var stands = feature.keeps!.Select(keep => (Keep: keep, Unlocked: IsUnlocked(keep.ChocoboTaxiStandId))).ToList();
+        DrawProgressCard(stands);
+        DrawStandsCard(stands);
     }
 
     private (int Unlocked, int Total) Progress() => (feature.keeps.Count(k => IsUnlocked(k.ChocoboTaxiStandId)), feature.keeps.Count);
 
     private static unsafe bool IsUnlocked(uint standId) => UIState.Instance()->IsChocoboTaxiStandUnlocked(standId);
 
-    private void DrawProgressCard()
+    private void DrawProgressCard(List<(ChocobokeepData Keep, bool Unlocked)> stands)
     {
-        var (unlocked, total) = Progress();
-        var missing      = feature.keeps.Where(k => !IsUnlocked(k.ChocoboTaxiStandId)).ToList();
-        var territories  = missing.Select(k => k.TerritoryId).Distinct().Count();
+        var total = stands.Count;
+        var missing = stands.Where(stand => !stand.Unlocked).ToList();
+        var unlocked = total - missing.Count;
+        var territories = missing.Select(stand => stand.Keep.TerritoryId).Distinct().Count();
         var fraction     = total == 0 ? 0f : unlocked / (float)total;
 
         Widgets.Card(null, () =>
@@ -86,11 +91,8 @@ internal class ChocobokeepUI : ModuleUI
                            });
     }
 
-    private void DrawStandsCard()
+    private void DrawStandsCard(List<(ChocobokeepData Keep, bool Unlocked)> stands)
     {
-        var keeps = hideUnlocked
-                            ? feature.keeps.Where(x => !IsUnlocked(x.ChocoboTaxiStandId))
-                            : feature.keeps;
 
         Widgets.Card(T("Stands"), () =>
                                   {
@@ -106,22 +108,33 @@ internal class ChocobokeepUI : ModuleUI
                                           ImGui.TableHeadersRow();
                                       }
 
-                                      foreach (var keep in keeps)
+                                      var rows = hideUnlocked ? stands.Where(stand => !stand.Unlocked).ToList() : stands;
+                                      var clipper = new ImGuiListClipper();
+                                      clipper.Begin(rows.Count);
+                                      try
                                       {
-                                          var unlocked = IsUnlocked(keep.ChocoboTaxiStandId);
-                                          ImGui.TableNextRow();
-                                          ImGui.TableNextColumn();
-                                          Widgets.TextMuted(keep.ChocoboTaxiStandId.ToString());
-                                          ImGui.TableNextColumn();
-                                          Widgets.TextColored(unlocked ? V2Palette.TextDim : V2Palette.Text, Svc.Data.GetExcelSheet<TerritoryType>()
-                                                                                                                  .GetRow(keep.TerritoryId)
-                                                                                                                  .PlaceName.Value.Name.ExtractText());
-                                          ImGui.TableNextColumn();
-                                          Widgets.TextColored(unlocked ? V2Palette.TextDim : V2Palette.Text, Svc.Data.GetExcelSheet<ChocoboTaxiStand>()
-                                                                                                                  .GetRow(keep.ChocoboTaxiStandId)
-                                                                                                                  .PlaceName.ExtractText());
-                                          ImGui.TableNextColumn();
-                                          Widgets.Chip(unlocked ? T("Unlocked") : T("Missing"), unlocked ? V2Palette.Success : V2Palette.Warning);
+                                          while (clipper.Step())
+                                              for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                                              {
+                                                  var (keep, unlocked) = rows[i];
+                                                    ImGui.TableNextRow();
+                                                    ImGui.TableNextColumn();
+                                                    Widgets.TextMuted(keep.ChocoboTaxiStandId.ToString());
+                                                    ImGui.TableNextColumn();
+                                                    Widgets.TextColored(unlocked ? V2Palette.TextDim : V2Palette.Text, Svc.Data.GetExcelSheet<TerritoryType>()
+                                                                                                                            .GetRow(keep.TerritoryId)
+                                                                                                                            .PlaceName.Value.Name.ExtractText());
+                                                    ImGui.TableNextColumn();
+                                                    Widgets.TextColored(unlocked ? V2Palette.TextDim : V2Palette.Text, Svc.Data.GetExcelSheet<ChocoboTaxiStand>()
+                                                                                                                            .GetRow(keep.ChocoboTaxiStandId)
+                                                                                                                            .PlaceName.ExtractText());
+                                                    ImGui.TableNextColumn();
+                                                    Widgets.Chip(unlocked ? T("Unlocked") : T("Missing"), unlocked ? V2Palette.Success : V2Palette.Warning);
+                                              }
+                                      }
+                                      finally
+                                      {
+                                          clipper.End();
                                       }
                                   }, 0f, () =>
                                          {

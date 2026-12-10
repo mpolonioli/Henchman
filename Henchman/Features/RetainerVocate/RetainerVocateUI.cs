@@ -219,6 +219,7 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
                                                    ImGui.TableHeadersRow();
                                                }
 
+                                               var presets = ReadPresets();
                                                for (var index = 0; index <= Configuration.RetainerAmount; index++)
                                                {
                                                    var retainer = Configuration.RetainerCharacters[index];
@@ -242,7 +243,7 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
                                                    configChanged |= EnumCombo($"##retainerPersonality{index}", ref retainer.Personality);
                                                    ImGui.TableNextColumn();
                                                    ImGui.SetNextItemWidth(-1);
-                                                   configChanged |= PresetCombo($"##preset{index}", ref retainer.PresetId);
+                                                   configChanged |= PresetCombo($"##preset{index}", ref retainer.PresetId, presets);
                                                }
                                            });
     }
@@ -300,37 +301,27 @@ public class RetainerVocateUI : ModuleUI<RetainerVocate, Configuration>
         ImGui.SetCursorScreenPos(new Vector2(x + width, ImGui.GetCursorScreenPos().Y));
     }
 
-    private unsafe bool PresetCombo(string id, ref (byte DenseIndex, byte RealIndex) presetId)
+    private unsafe (List<byte> Indices, Dictionary<byte, byte> Slots, Dictionary<byte, string> Names) ReadPresets()
     {
         var presets = Framework.Instance()->CharamakeAvatarSaveData->Release.Slots.ToArray()
-                                                                            .Where(x => x.Timestamp > 0)
-                                                                            .OrderBy(x => x.SlotIndex)
-                                                                            .ToArray();
-
-        var realIndices = presets.Select(p => p.SlotIndex)
-                                 .ToArray();
-
-        var denseIds = Enumerable.Range(0, realIndices.Length)
-                                 .Select(i => (byte)i)
-                                 .ToList();
-
-        denseIds.Insert(0, 255);
-
-        var denseToReal = new Dictionary<byte, byte>();
-        denseToReal[255] = 255;
-        for (byte i = 0; i < realIndices.Length; i++)
-            denseToReal[i] = realIndices[i];
-
-        var names = new Dictionary<byte, string>();
-        names[255] = T("None");
-        for (byte i = 0; i < realIndices.Length; i++)
+                               .Where(x => x.Timestamp > 0).OrderBy(x => x.SlotIndex).ToArray();
+        var indices = new List<byte> { 255 };
+        var slots = new Dictionary<byte, byte> { [255] = 255 };
+        var names = new Dictionary<byte, string> { [255] = T("None") };
+        for (byte i = 0; i < presets.Length; i++)
         {
-            var real = realIndices[i];
-            var label = presets.First(p => p.SlotIndex == real)
-                               .LabelString;
-            names[i] = $"{real} - {label}";
+            var preset = presets[i];
+            indices.Add(i);
+            slots[i] = preset.SlotIndex;
+            names[i] = $"{preset.SlotIndex} - {preset.LabelString}";
         }
+        return (indices, slots, names);
+    }
 
+    private static bool PresetCombo(string id, ref (byte DenseIndex, byte RealIndex) presetId,
+                                    (List<byte> Indices, Dictionary<byte, byte> Slots, Dictionary<byte, string> Names) presets)
+    {
+        var (denseIds, denseToReal, names) = presets;
         var realIndex = presetId.RealIndex;
         var denseSelected =
                 realIndex == 255

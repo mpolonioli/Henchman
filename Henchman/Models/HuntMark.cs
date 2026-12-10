@@ -75,18 +75,19 @@ public class HuntMark
     public        int  MobHuntOrderRowId      { get; set; }
     public unsafe int  GetCurrentMobHuntKills => MobHunt.Instance()->GetKillCount(MobHuntRowId, MobHuntSubRowId);
 
-    public unsafe int GetOpenMobHuntKills
+    private unsafe bool HasCurrentMobHuntBill
     {
         get
         {
             var mobHunt = MobHunt.Instance();
-            if (!mobHunt->IsMarkBillObtained(MobHuntRowId) ||
-                mobHunt->GetObtainedHuntOrderRowId(MobHuntRowId) != MobHuntOrderRowId)
-                return 0;
-
-            return Math.Max(0, NeededKills - mobHunt->GetKillCount(MobHuntRowId, MobHuntSubRowId));
+            return mobHunt->IsMarkBillObtained(MobHuntRowId) &&
+                   mobHunt->GetObtainedHuntOrderRowId(MobHuntRowId) == MobHuntOrderRowId;
         }
     }
+
+    public int GetOpenMobHuntKills => HasCurrentMobHuntBill ? Math.Max(0, NeededKills - GetCurrentMobHuntKills) : 0;
+
+    public bool IsMobHuntMarkComplete => HasCurrentMobHuntBill && GetCurrentMobHuntKills >= NeededKills;
 
     public int MonsterNoteId      { get; set; }
     public int MonsterNoteSubRank { get; set; }

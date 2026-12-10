@@ -22,7 +22,8 @@ public static class GeneralHelpers
         Default,
         Success,
         Died,
-        NoSpawns
+        NoSpawns,
+        Unreachable
     }
 
     public static bool IsPlayerMelee => Svc.Data.GetExcelSheet<ClassJob>()
@@ -62,9 +63,14 @@ public static class GeneralHelpers
         return backup;
     }
 
-    internal static unsafe bool ChangeToHighestGearsetForClassJobId(uint classJobId)
+    internal static bool ChangeToHighestGearsetForClassJobId(uint classJobId) =>
+        ChangeToHighestGearsetForClassJobId(classJobId, out _);
+
+    internal static unsafe bool ChangeToHighestGearsetForClassJobId(uint classJobId, out int gearsetId)
     {
+        gearsetId = -1;
         var gearsetModule = RaptureGearsetModule.Instance();
+        if (gearsetModule == null) return false;
         var filtered = gearsetModule->Entries.ToArray()
                                              .Where(x => x.ClassJob == classJobId && x.Flags.HasFlag(RaptureGearsetModule.GearsetFlag.Exists));
 
@@ -74,8 +80,9 @@ public static class GeneralHelpers
 
         if (gearset != null)
         {
+            gearsetId = gearset.Value.Id;
             TaskLog.Verbose($"Highest set is {gearset.Value.Id + 1} {gearset.Value.NameString}");
-            gearsetModule->EquipGearset(gearset.Value.Id);
+            gearsetModule->EquipGearset(gearsetId);
             return true;
         }
 

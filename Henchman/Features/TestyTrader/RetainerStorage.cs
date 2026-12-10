@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Dalamud.Game.Config;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
@@ -17,6 +18,7 @@ internal static class RetainerStorage
     internal static bool Available => P?.Vault is { IsAvailable: true, IsReady: true };
 
     private static readonly uint[] BellIds = [2000072, 2000401, 2000403, 2000439, 2000441, 2000661, 2001271, 2001358];
+    private static readonly string[] RetainerInventoryAddons = ["InventoryRetainer", "InventoryRetainerLarge"];
     private static readonly InventoryType[] Bags = [InventoryType.Inventory1, InventoryType.Inventory2, InventoryType.Inventory3, InventoryType.Inventory4];
     private static readonly InventoryType[] PlayerCrystals = [InventoryType.Crystals];
     private static readonly InventoryType[] RetainerCrystals = [InventoryType.RetainerCrystals];
@@ -65,7 +67,7 @@ internal static class RetainerStorage
             .Select(x => (x.Key, Quantity: Math.Max(0L, (long)x.Value - LiveCount(x.Key))))
             .Where(x => x.Quantity > 0).ToDictionary(x => x.Key, x => (uint)x.Quantity);
         var toEntrust = new Dictionary<uint, uint>();
-        if (flush || incoming.Any(x => x.Key > 19 && x.Value > 0) && SlotsAfterReceiving(incoming) < FreeSlotBuffer)
+        if (flush || BagSlotsAfterReceiving(incoming) is { } bagSlots && bagSlots < FreeSlotBuffer)
             foreach (var receipt in receipts.Where(x => x.Value > 0 && enabled.Contains(x.Key) && x.Key != 1))
                 toEntrust[receipt.Key] = (uint)Math.Min(receipt.Value, LiveCount(receipt.Key));
         foreach (var crystal in incoming.Where(x => x.Key is >= 2 and <= 19 && (long)LiveCount(x.Key) + x.Value > 9999))
@@ -88,11 +90,12 @@ internal static class RetainerStorage
         var ward = TestyTrader.GetOutdoorHousingWard(territory);
         var world = Player.CurrentWorldName;
         var entrusted = toEntrust.ToDictionary(x => x.Key, x => x.Value);
-        await P!.Navigator.PathToNearestEobjAsync(BellIds, token);
-        await Dismount(token);
+        await TestyTrader.ChangeWorldAsync(Player.HomeWorld.Value.Name.ExtractText(), token);
         try
         {
-            await WaitUntilAsync(() => InteractBell(), "Open summoning bell", token, TimeSpan.FromSeconds(15));
+            await P!.Navigator.PathToNearestEobjAsync(BellIds, token);
+            await Dismount(token);
+            await WaitUntilAsync(InteractBell, "Open summoning bell", token, TimeSpan.FromSeconds(15));
             await TransferAsync(toEntrust, shortages, config, token);
         }
         finally
@@ -102,11 +105,10 @@ internal static class RetainerStorage
                 var moved = item.Value - toEntrust.GetValueOrDefault(item.Key);
                 receipts[item.Key] = receipts.GetValueOrDefault(item.Key) - Math.Min(receipts.GetValueOrDefault(item.Key), moved);
             }
-            CloseRetainerUi();
-            if (Player.CurrentWorldName != world)
-                throw new InvalidOperationException("World changed during retainer storage.");
-            if (ward > 0) await P.Navigator.PathToHousingAsync(territory, position, ward, token);
-            else await P.Navigator.PathToAsync(territory, position, token);
+            CloseReadyAddons(["Bank", ..RetainerInventoryAddons, "SelectString", "RetainerList"]);
+            await TestyTrader.ChangeWorldAsync(world, token);
+            if (ward > 0) await P!.Navigator.PathToHousingAsync(territory, position, ward, token);
+            else await P!.Navigator.PathToAsync(territory, position, token);
         }
 
         foreach (var item in shortages)
@@ -153,7 +155,8 @@ internal static class RetainerStorage
                 {
                     await WaitUntilAsync(() => TrySelectSpecificEntry(RetainerMenuText(2378)),
                         "Open retainer items", token, TimeSpan.FromSeconds(15));
-                    await WaitUntilAsync(() => AddonReady("InventoryRetainer"), "Load retainer inventory", token, TimeSpan.FromSeconds(15));
+                    await WaitUntilAsync(() => RetainerInventoryAddons.Any(AddonReady),
+                        "Load retainer inventory", token, TimeSpan.FromSeconds(15));
                     foreach (var item in entrust.Where(x => x.Key != 1 && x.Value > 0).ToArray())
                         entrust[item.Key] -= await MoveItemsAsync(item.Key, item.Value,
                             item.Key is >= 2 and <= 19 ? PlayerCrystals : Bags, true, token);
@@ -228,8 +231,8 @@ internal static class RetainerStorage
     private static void EnsureCapacity(Dictionary<uint, uint> incoming, int freeSlotMinimum)
     {
         // shortcut: a single client's proposal must fit after one bell visit; add a pause between trade exchanges for larger proposals.
-        if (incoming.Any(x => x.Key > 19 && x.Value > 0) && SlotsAfterReceiving(incoming) < freeSlotMinimum)
-            throw new InvalidOperationException("The next trade would exceed the inventory free-slot buffer.");
+        if (BagSlotsAfterReceiving(incoming) is { } bagSlots && bagSlots < freeSlotMinimum)
+            throw new InvalidOperationException($"The next trade would leave fewer than {freeSlotMinimum} free inventory slots.");
         if ((long)LiveCount(1) + incoming.GetValueOrDefault(1u) > 999_999_999)
             throw new InvalidOperationException("The next trade would exceed the gil cap.");
         foreach (var item in incoming.Where(x => x.Key is >= 2 and <= 19))
@@ -237,12 +240,28 @@ internal static class RetainerStorage
                 throw new InvalidOperationException($"The next trade would exceed the crystal cap for {item.Key}.");
     }
 
-    private static int SlotsAfterReceiving(Dictionary<uint, uint> incoming)
+    private static int? BagSlotsAfterReceiving(Dictionary<uint, uint> incoming)
     {
-        var free = FreeSlots();
-        foreach (var item in incoming.Where(x => x.Key > 19))
+        if (!incoming.Any(x => x.Key > 19 && x.Value > 0)) return null;
+
+        var armoryFirst = Svc.GameConfig.TryGet(UiConfigOption.ItemNoArmoryMaskOff, out uint armoryDisabled) && armoryDisabled == 0;
+        Dictionary<InventoryType, int> armoryFree = [];
+        int? bagSlots = null;
+        foreach (var item in incoming.Where(x => x.Key > 19 && x.Value > 0))
         {
             var row = Svc.Data.GetExcelSheet<Item>().GetRow(item.Key % 1_000_000);
+            var amount = item.Value;
+            if (armoryFirst && row.StackSize == 1 && row.EquipSlotCategory.IsValid &&
+                ArmorySection(row.EquipSlotCategory.Value) is { } section)
+            {
+                if (!armoryFree.TryGetValue(section, out var free)) free = FreeSlots(section);
+                var placed = Math.Min(amount, (uint)free);
+                armoryFree[section] = free - (int)placed;
+                amount -= placed;
+                if (amount == 0) continue;
+            }
+
+            bagSlots ??= Bags.Sum(FreeSlots);
             var capacity = 0L;
             foreach (var bag in Bags)
                 for (var slot = 0; slot < ContainerSize(bag); slot++)
@@ -251,10 +270,27 @@ internal static class RetainerStorage
                     if (current.Id == item.Key % 1_000_000 && current.Hq == (item.Key >= 1_000_000))
                         capacity += Math.Max(0, (long)row.StackSize - current.Quantity);
                 }
-            free -= AdditionalSlots(item.Value, capacity, row.StackSize);
+            bagSlots -= AdditionalSlots(amount, capacity, row.StackSize);
         }
-        return free;
+        return bagSlots;
     }
+
+    private static InventoryType? ArmorySection(EquipSlotCategory slot) => slot switch
+    {
+        { MainHand: > 0, OffHand: <= 0 } => InventoryType.ArmoryMainHand,
+        { MainHand: <= 0, OffHand: > 0 } => InventoryType.ArmoryOffHand,
+        { Head: > 0 } => InventoryType.ArmoryHead,
+        { Body: > 0 } => InventoryType.ArmoryBody,
+        { Gloves: > 0 } => InventoryType.ArmoryHands,
+        { Legs: > 0 } => InventoryType.ArmoryLegs,
+        { Feet: > 0 } => InventoryType.ArmoryFeets,
+        { Ears: > 0 } => InventoryType.ArmoryEar,
+        { Neck: > 0 } => InventoryType.ArmoryNeck,
+        { Wrists: > 0 } => InventoryType.ArmoryWrist,
+        { FingerL: > 0 } or { FingerR: > 0 } => InventoryType.ArmoryRings,
+        { SoulCrystal: > 0 } => InventoryType.ArmorySoulCrystal,
+        _ => null
+    };
 
     private static int AdditionalSlots(uint amount, long existingCapacity, uint stackSize)
     {
@@ -263,12 +299,17 @@ internal static class RetainerStorage
         return (int)((extra + stackSize - 1) / stackSize);
     }
 
-    private static int FreeSlots()
+    private static unsafe int FreeSlots(InventoryType type)
     {
+        var container = InventoryManager.Instance()->GetInventoryContainer(type);
+        if (container == null || !container->IsLoaded) return 0;
+
         var free = 0;
-        foreach (var bag in Bags)
-            for (var slot = 0; slot < ContainerSize(bag); slot++)
-                if (ReadSlot(bag, slot).Id == 0) free++;
+        for (var slot = 0; slot < container->Size; slot++)
+        {
+            var item = container->GetInventorySlot(slot);
+            if (item != null && item->ItemId == 0) free++;
+        }
         return free;
     }
 
@@ -349,6 +390,8 @@ internal static class RetainerStorage
 
     private static unsafe bool InteractBell()
     {
+        if (Player.CurrentWorld.RowId != Player.HomeWorld.RowId)
+            throw new InvalidOperationException("Retainer storage requires the character's home world.");
         if (AddonReady("RetainerList")) return true;
         var bell = GetNearestSummoningBell();
         if (bell == null) return false;
@@ -356,9 +399,9 @@ internal static class RetainerStorage
         return false;
     }
 
-    private static unsafe void CloseRetainerUi()
+    private static unsafe void CloseReadyAddons(string[] names)
     {
-        foreach (var name in new[] { "Bank", "InventoryRetainer", "SelectString", "RetainerList" })
+        foreach (var name in names)
             if (TryGetAddonByName<AtkUnitBase>(name, out var addon) && IsAddonReady(addon))
                 addon->FireCallback(true, -1);
     }
@@ -368,11 +411,7 @@ internal static class RetainerStorage
 
     private static async Task CloseActiveRetainerAsync(CancellationToken token)
     {
-        unsafe
-        {
-            if (TryGetAddonByName<AtkUnitBase>("InventoryRetainer", out var inventory) && IsAddonReady(inventory))
-                inventory->FireCallback(true, -1);
-        }
+        CloseReadyAddons(RetainerInventoryAddons);
         await WaitUntilAsync(() => AddonReady("SelectString"), "Return to retainer menu", token, TimeSpan.FromSeconds(15));
         await WaitUntilAsync(() => TrySelectSpecificEntry(Svc.Data.GetExcelSheet<Addon>().GetRow(2383).Text.ExtractText()),
             "Leave retainer", token, TimeSpan.FromSeconds(15));

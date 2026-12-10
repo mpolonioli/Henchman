@@ -1,10 +1,5 @@
 {
   "HelpText":              "Paramètres généraux utilisés dans toutes les fonctionnalités implémentées.",
-  "UseMount":              "Utiliser une monture",
-  "UseMountRoulette":      "Utiliser la roulette de montures",
-  "Mount":                 "Monture",
-  "MountDistance":         "Monter à cheval quand la distance est supérieure à :",
-  "RunDistance":           "Courir quand la distance est supérieure à :",
   "ReturnOnceDone":        "Retourner à une fois la fonctionnalité terminée :",
   "AutoRotationPlugin":    "Plugin de rotation automatique :",
   "UseChocoboCompanion":   "Utiliser le chocobo compagnon",
@@ -12,7 +7,6 @@
   "UILanguage":            "Langue de l'interface :",
   "Description":           "Paramètres généraux utilisés par toutes les fonctionnalités.",
   "SectionInterface":      "Interface",
-  "SectionTravel":         "Déplacement",
   "SectionFinish":         "À la fin d'une fonctionnalité",
   "SectionCombat":         "Combat",
   "ReturnDestination":     "Destination"

@@ -63,6 +63,7 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
             (IPCNames.vnavmesh, true),
             (IPCNames.MappingTheRealm, true),
             (IPCNames.Lifestream, true),
+            (IPCNames.Knightshopper, false),
             (IPCNames.BossMod, false),
             (IPCNames.Wrath, false),
             (IPCNames.RotationSolverReborn, false)
@@ -81,11 +82,12 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
 
     public override void Draw()
     {
+        var orderTypes = GetCorrectedMobHuntOrderTypes();
         Widgets.Columns(16f, (0f, () =>
                                   {
-                                      DrawHuntCurrencyOverview();
+                                      DrawHuntCurrencyOverview(orderTypes);
                                       DrawExpansionPicker();
-                                      DrawBills();
+                                      DrawBills(orderTypes);
                                   }),
                         (262f, DrawSettings));
     }
@@ -114,9 +116,8 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
         SaveConfig(Configuration);
     }
 
-    private void DrawBills()
+    private void DrawBills(List<MobHuntOrderType> mobHuntOrderTypes)
     {
-        var mobHuntOrderTypes = GetCorrectedMobHuntOrderTypes();
         var huntedType = IsTaskRunning(Name)
                                  ? HuntMarks.FirstOrDefault(mark => mark.IsCurrentTarget)?.MobHuntRowId
                                  : null;
@@ -254,10 +255,24 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
                                            var configChanged = Widgets.SwitchRow(T("DiscardOldBills"), ref C.DiscardOldBills);
                                            configChanged |= Widgets.SwitchRow(T("DetourForARanks"), ref C.DetourForARanks, help: T("DetourHelp"));
                                            configChanged |= Widgets.SwitchRow(T("SkipFateMarks"), ref C.SkipFateMarks);
-                                           if (!configChanged) return;
+                                           if (configChanged) PluginConfig.Save();
 
-                                           PluginConfig.Save();
-                                           SaveConfig(Configuration);
+                                           configChanged = Widgets.SwitchRow(T("ChangeJobOnStart"), ref Configuration.ChangeJobOnStart);
+                                           using (Widgets.Disabled(!Configuration.ChangeJobOnStart))
+                                           {
+                                               Widgets.FieldRow(T("StartupJob"), () =>
+                                               {
+                                                   if (!ExcelSheetCombo<ClassJob>("##startupJob", out var job,
+                                                           sheet => sheet.GetRowOrDefault(Configuration.StartupJob) is { RowId: > 0 } selected
+                                                               ? selected.Abbreviation.ExtractText() : T("SelectStartupJob"),
+                                                           row => row.Name.ExtractText(), row => IsCombat(row.RowId))) return;
+                                                   Configuration.StartupJob = job.RowId;
+                                                   configChanged = true;
+                                               }, 120f);
+                                           }
+                                           configChanged |= Widgets.SwitchRow(T("UseKnightshopper"), ref Configuration.UseKnightshopper,
+                                                                               help: T("UseKnightshopperHelp"));
+                                           if (configChanged) SaveConfig(Configuration);
                                        });
     }
 
@@ -396,9 +411,9 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
         ImGui.TextUnformatted($"{reward.RowId}: {reward.CurrencyReward}");
     }
 
-    private void DrawHuntCurrencyOverview()
+    private void DrawHuntCurrencyOverview(List<MobHuntOrderType> orderTypes)
     {
-        var cells = GetHuntCurrencyProjections()
+        var cells = GetHuntCurrencyProjections(orderTypes)
                    .Select<HuntCurrencyProjection, Action<float>>(projection => width => DrawHuntCurrency(projection, width))
                    .ToList();
         Widgets.Grid(3, 10f, cells);
@@ -418,10 +433,9 @@ public class OnYourMarkUI : ModuleUI<OnYourMark, Configuration>
                          width: width, progress: projection.Current / (float)projection.Max, max: projection.Max.ToString("N0"));
     }
 
-    private unsafe List<HuntCurrencyProjection> GetHuntCurrencyProjections()
+    private unsafe List<HuntCurrencyProjection> GetHuntCurrencyProjections(List<MobHuntOrderType> mobHuntOrderTypes)
     {
-        var pendingRewards    = HuntCurrencies.ToDictionary(currency => currency.ItemId, _ => 0u);
-        var mobHuntOrderTypes = GetCorrectedMobHuntOrderTypes();
+        var pendingRewards = HuntCurrencies.ToDictionary(currency => currency.ItemId, _ => 0u);
 
         for (var i = 0; i < HuntBoardOptions.Count && i < mobHuntOrderTypes.Count; i++)
         {

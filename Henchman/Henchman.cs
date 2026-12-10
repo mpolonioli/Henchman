@@ -74,6 +74,8 @@ public class Henchman : IDalamudPlugin
     {
         P = this;
         Svc.Init(pluginInterface);
+        PluginInstaller.RegisterRepository("https://puni.sh/api/repository/knightmore",
+                                           IPCNames.MappingTheRealm, IPCNames.Knightshopper, "MogVault");
         Chat.Init("Henchman");
         Navigator = new MappingTheRealmIpc(pluginInterface);
         Vault = new MogVaultClient(pluginInterface);
@@ -92,16 +94,15 @@ public class Henchman : IDalamudPlugin
 
     public void Dispose()
     {
+        OnTaskStarted -= OpenStatusHud;
+        CancelAllTasks();
+        OnCancelled -= Vnavmesh.StopCompletely;
+        OnCancelled -= Navigator.Stop;
+
         WindowSystem.RemoveAllWindows();
 
         MainWindow.Dispose();
         StatusHud.Dispose();
-        OnCancelled   -= Vnavmesh.StopCompletely;
-        OnCancelled   -= Navigator.Stop;
-        OnTaskStarted -= OpenStatusHud;
-
-
-        CancelAllTasks();
         Vault.Dispose();
         CombatAutomation.ForceCleanup();
         Wrath.DisableWrath();
@@ -198,15 +199,37 @@ public class Henchman : IDalamudPlugin
                                     Path.Combine(Svc.PluginInterface.AssemblyLocation.Directory?.FullName!, "Images", "Henchman.png"),
                                     () =>
                                     {
-                                        Widgets.TextColored(V2Palette.Warning, Loc.G("Splash.Attention"));
-                                        Widgets.TextDim(Loc.G("Splash.AttentionBody"), true);
-                                        ImGui.Dummy(new Vector2(0, 2 * GlobalFontScale));
                                         Widgets.TextColored(V2Palette.Warning, Loc.G("Splash.PositionalData"));
                                         Widgets.TextDim(Loc.G("Splash.PositionalDataBody"), true);
                                     },
                                     () => StatusHud.IsOpen = !StatusHud.IsOpen,
                                     categoryColors.ToDictionary(kv => (Enum)kv.Key, kv => kv.Value),
-                                    changelog: [new("4.0.0.5",
+                                    changelog: [new("4.0.0.10",
+                                                    [
+                                                            "Improved hunt landings and cross-zone scan routes.",
+                                                            "Testy Trader leaves room beside trade partners."
+                                                    ]),
+                                                new("4.0.0.9",
+                                                    [
+                                                            "On Your Mark uses the mark's location to choose a zone entrance.",
+                                                            "Testy Trader logs trade offers and disconnect reasons."
+                                                    ]),
+                                                new("4.0.0.8",
+                                                    ["Updated navigation for MappingTheRealm IPC v5. Uses your MTR movement settings."]),
+                                                new("4.0.0.7",
+                                                    [
+                                                            "On Your Mark can request purchases from Knightshopper's selected The Hunt list after each completed mark.",
+                                                            "On Your Mark can switch to the best available gearset for a selected combat job at startup.",
+                                                            "Hunt bills skip completed marks and unreachable landing areas, and wait for combat to clear before traveling.",
+                                                            "Bring Your A/B Game routes within range of spawn points to avoid flying into walls."
+                                                    ]),
+                                                new("4.0.0.6",
+                                                    [
+                                                            "Hunt and FATE routes now use MappingTheRealm to reach usable ground within range.",
+                                                            "Mount, flight, and sprint settings are now managed in MappingTheRealm.",
+                                                            "Removed automatic aetheryte attunement detours."
+                                                    ]),
+                                                new("4.0.0.5",
                                                     ["Alex Andrite now waits for the character to be ready to travel after deciphering a map."]),
                                                 new("4.0.0.4",
                                                     [

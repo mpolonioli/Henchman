@@ -4,6 +4,7 @@ using Dalamud.Interface;
 using Dalamud.Interface.Components;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Utility.Raii;
+using Henchman.Helpers;
 using Henchman.Models;
 using Henchman.Multiboxing;
 using Lumina.Excel.Sheets;
@@ -39,7 +40,18 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
     private readonly TableColumn<OfflineCharacterData> arRetainerColumn;
     private TableReorderable<TestyTraderCharacterData, Guid> manualTable;
     private bool retainerOptionsVisible;
-    private readonly Cached<CharactersResponse?> vaultCharacters = new(() => P?.Vault.GetCharacters(), TimeSpan.FromSeconds(2));
+    private readonly Cached<(ILookup<ulong, CharacterDto> ById, ILookup<(string, uint), CharacterDto> ByName)?> vaultCharacters = new(
+        () => P?.Vault.GetCharacters()?.Characters is { } characters
+                  ? (characters.ToLookup(character => character.Id), characters.ToLookup(character => (character.Name, (uint)character.WorldId)))
+                  : null,
+        TimeSpan.FromSeconds(2));
+    private readonly Cached<bool> retainerAvailability = new(() => RetainerStorage.Available, TimeSpan.FromMilliseconds(500));
+    private readonly Dictionary<uint, (Item Item, string Name)> planItemLabels = new();
+    private readonly HashSet<uint> itemPickerContained = new();
+    private readonly List<(TradeEntry Entry, Item Item, string Name)> planRows = new();
+    private string? itemPickerSearch;
+    private uint? itemPickerCategory;
+    private List<(Item Item, uint RowId, string DisplayName)> itemPickerMatches = [];
 
     private readonly List<(Item Item, uint RowId, string DisplayName)> expandedItems = TradableItems
                                                                                       .SelectMany(x =>
@@ -103,21 +115,16 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         arRetainerColumn = new(T("Retainer"), Width: 130, DrawCustom: (x, _) => DrawRetainerSelector(x.CID));
         arColumns = new List<TableColumn<OfflineCharacterData>>
                                                   {
-                                                          new("##Enabled", Alignment: ColumnAlignment.Center, Width: 35, DrawCustom: (x, index) =>
-                                                                                                                                     {
-                                                                                                                                         if (!Configuration.EnableCharacterForTrade.TryAdd(x.CID, false))
-                                                                                                                                         {
-                                                                                                                                             var isEnabled = Configuration.EnableCharacterForTrade[x.CID];
-                                                                                                                                             ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
-                                                                                                                                             if (Widgets.Checkbox($"##enabled{x.CID}", ref isEnabled))
-                                                                                                                                             {
-                                                                                                                                                 Configuration.EnableCharacterForTrade[x.CID] = isEnabled;
-                                                                                                                                                 ConfigChanged                                = true;
-                                                                                                                                             }
-                                                                                                                                         }
-                                                                                                                                         else
-                                                                                                                                             ConfigChanged = true;
-                                                                                                                                     }),
+                                                          new("##Enabled", Alignment: ColumnAlignment.Center, Width: 35, DrawCustom: (character, _) =>
+                                                          {
+                                                              var enabled = Configuration.EnableCharacterForTrade.GetValueOrDefault(character.CID);
+                                                              ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
+                                                              if (Widgets.Checkbox($"##enabled{character.CID}", ref enabled))
+                                                              {
+                                                                  Configuration.EnableCharacterForTrade[character.CID] = enabled;
+                                                                  ConfigChanged = true;
+                                                              }
+                                                          }),
                                                           new("Name", x => x.Name, 135, FilterType.String, ColumnAlignment.Center),
                                                           new("World", x => x.World, 90, FilterType.MultiSelect, ColumnAlignment.Center),
                                                           new("DataCenter", x => Worlds[x.World].DataCenterName(), 90, FilterType.MultiSelect, ColumnAlignment.Center),
@@ -129,10 +136,14 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         ARTable = new Table<OfflineCharacterData>(
                                                   "##ARTraderTable",
                                                   arColumns,
-                                                  () => Feature.GetCurrentARCharacterData(),
+                                                  ReadCharacterRoster,
                                                   x => x.CID == Player.CID,
                                                   Vector2.Zero
-                                                 );
+                                                 )
+        {
+            ClipRows = true,
+            PrepareRow = character => ConfigChanged |= Configuration.EnableCharacterForTrade.TryAdd(character.CID, false)
+        };
         retainerOptionsVisible = RetainerStorage.Available;
         if (!retainerOptionsVisible) arColumns.Remove(arRetainerColumn);
         manualTable = CreateManualTable();
@@ -200,7 +211,7 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
     public override void Draw()
     {
         ConfigChanged = false;
-        var retainerAvailable = RetainerStorage.Available;
+        var retainerAvailable = retainerAvailability.Value;
         if (retainerOptionsVisible != retainerAvailable)
         {
             retainerOptionsVisible = retainerAvailable;
@@ -253,9 +264,11 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         if (ConfigChanged) SaveConfig(Configuration);
     }
 
+    private static IReadOnlyList<OfflineCharacterData> ReadCharacterRoster() => AutoRetainerUiRoster.Read(TimeSpan.FromSeconds(1));
+
     private int EnabledHenchmenCount() => Configuration.TestyTraderARSupport && SubscriptionManager.IsInitialized(IPCNames.AutoRetainer)
-                                                  ? Feature.GetCurrentARCharacterData()
-                                                           .Count(x => Configuration.EnableCharacterForTrade.GetValueOrDefault(x.CID))
+                                                  ? AutoRetainerUiRoster.ReadRegisteredIds()
+                                                           .Count(cid => Configuration.EnableCharacterForTrade.GetValueOrDefault(cid))
                                                   : Configuration.TestyTraderImportedCharacters.Count(x => x.Enabled);
 
     private void DrawBossOptions()
@@ -308,14 +321,14 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         if (retainerOptionsVisible)
             characterColumns.Insert(4, new(T("Retainer"), Width: 130, DrawCustom: (x, _) =>
             {
-                var cid = vaultCharacters.Value?.Characters.FirstOrDefault(c => c.Name == x.Name && c.WorldId == x.WorldId)?.Id ?? 0;
+                var cid = vaultCharacters.Value?.ByName[(x.Name, x.WorldId)].FirstOrDefault()?.Id ?? 0;
                 DrawRetainerSelector(cid);
             }));
 
         return new TableReorderable<TestyTraderCharacterData, Guid>(
                                                         "##ManualTraderTable",
                                                         characterColumns,
-                                                        () => Configuration.TestyTraderImportedCharacters.ToArray(),
+                                                        () => Configuration.TestyTraderImportedCharacters,
                                                         x => x.Id,
                                                         x => Configuration.TestyTraderImportedCharacters.FindIndex(h => h.Id == x.Id),
                                                         MoveManualCharacter,
@@ -465,7 +478,7 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
 
     private void DrawRetainerSelector(ulong cid)
     {
-        var character = vaultCharacters.Value?.Characters.FirstOrDefault(x => x.Id == cid);
+        var character = vaultCharacters.Value?.ById[cid].FirstOrDefault();
         if (character == null)
         {
             Widgets.TextMuted(T("MogVaultUnavailable"));
@@ -643,21 +656,28 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
         Widgets.SearchField("##addItemSearch", ref Search, T("SearchHint"), 420 * GlobalFontScale);
 
-        var plan          = ActivePlan;
-        var contained     = plan.Entries.Select(x => x.Id).ToHashSet();
-        var filteredItems = expandedItems.Where(x => MatchesFilter(x.Item, x.DisplayName)).ToList();
+        var plan = ActivePlan;
+        itemPickerContained.Clear();
+        foreach (var entry in plan.Entries) itemPickerContained.Add(entry.Id);
+        var category = selectedSearchCategory?.RowId;
+        if (itemPickerSearch != Search || itemPickerCategory != category)
+        {
+            itemPickerMatches = expandedItems.Where(x => MatchesFilter(x.Item, x.DisplayName)).ToList();
+            itemPickerSearch = Search;
+            itemPickerCategory = category;
+        }
 
         using var list = ImRaii.Child("##addItemList", new Vector2(420 * GlobalFontScale, 320 * GlobalFontScale));
         if (!list.Success) return;
 
         var clipper = new ImGuiListClipper();
-        clipper.Begin(filteredItems.Count);
+        clipper.Begin(itemPickerMatches.Count);
 
         while (clipper.Step())
         {
             for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
             {
-                var entry = filteredItems[i];
+                var entry = itemPickerMatches[i];
 
                 if (Svc.Texture.GetFromGameIcon(new GameIconLookup(entry.Item.Icon, hiRes: false))
                        .TryGetWrap(out var texture, out _))
@@ -666,8 +686,8 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
                     ImGui.SameLine();
                 }
 
-                if (ImGui.Selectable($"{entry.DisplayName}##{entry.RowId}", contained.Contains(entry.RowId), ImGuiSelectableFlags.DontClosePopups))
-                    AddTradeEntry(plan, contained, entry.RowId);
+                if (ImGui.Selectable($"{entry.DisplayName}##{entry.RowId}", itemPickerContained.Contains(entry.RowId), ImGuiSelectableFlags.DontClosePopups))
+                    AddTradeEntry(plan, itemPickerContained, entry.RowId);
 
                 GameItemTooltip.ShowOnHover(entry.RowId);
             }
@@ -697,52 +717,79 @@ public partial class TestyTraderUI : ModuleUI<TestyTrader, Configuration>
         using var planId = ImRaii.PushId(plan.Id.ToString());
         DrawItemTableHeader(plan.Entries, tradeTypeLabel);
 
-        TradeEntry? itemToDelete = null;
+        planRows.Clear();
         foreach (var entry in plan.Entries)
         {
-            var item = Svc.Data.GetExcelSheet<Item>().GetRow(entry.Id % 1_000_000);
-            var name = item.GetName() + (entry.Id > 1_000_000 ? " (HQ)" : string.Empty);
+            if (!planItemLabels.TryGetValue(entry.Id, out var itemLabel))
+            {
+                var row = Svc.Data.GetExcelSheet<Item>().GetRow(entry.Id % 1_000_000);
+                itemLabel = (row, row.GetName() + (entry.Id > 1_000_000 ? " (HQ)" : string.Empty));
+                planItemLabels.Add(entry.Id, itemLabel);
+            }
+            var (item, name) = itemLabel;
             if (!MatchesFilter(item, name)) continue;
 
-            using var id = ImRaii.PushId(entry.Id.ToString());
-            ImGui.TableNextRow();
-            ImGui.TableNextColumn();
-            ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
-            ConfigChanged |= Widgets.Checkbox("##enabled", ref entry.Enabled);
+            planRows.Add((entry, item, name));
+        }
 
-            ImGui.TableNextColumn();
-            if (Svc.Texture.GetFromGameIcon(new GameIconLookup(item.Icon, hiRes: false))
-                   .TryGetWrap(out var texture, out _))
-            {
-                ImGui.Image(texture.Handle, new Vector2(ImGui.GetFrameHeight()));
-                ImGui.SameLine();
-            }
-
-            ImGui.AlignTextToFramePadding();
-            Widgets.TextColored(entry.Enabled ? V2Palette.Text : V2Palette.TextDim, name);
-            GameItemTooltip.ShowOnHover(entry.Id);
-
-            ImGui.TableNextColumn();
-            ImGui.SetNextItemWidth(-1);
-            ConfigChanged |= ImGui.InputUInt("##amount", ref entry.Amount);
-
-            ImGui.TableNextColumn();
-            DrawTradeModeChip(entry);
-
-            if (retainerOptionsVisible)
-            {
-                ImGui.TableNextColumn();
-                ConfigChanged |= Widgets.Checkbox("##retainer", ref entry.UseRetainer);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip(T("RetainerHelp"));
-            }
-
-            ImGui.TableNextColumn();
-            if (Widgets.IconButton("remove", FontAwesomeIcon.Trash, null, ButtonKind.Ghost, ImGui.GetFrameHeight() / GlobalFontScale)) itemToDelete = entry;
+        TradeEntry? itemToDelete = null;
+        var clipper = new ImGuiListClipper();
+        clipper.Begin(planRows.Count);
+        try
+        {
+            while (clipper.Step())
+                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                {
+                    var (entry, item, name) = planRows[i];
+                    if (DrawItemRow(entry, item, name)) itemToDelete = entry;
+                }
+        }
+        finally
+        {
+            clipper.End();
         }
 
         if (itemToDelete == null) return;
         plan.Entries.Remove(itemToDelete);
         ConfigChanged = true;
+    }
+
+    private bool DrawItemRow(TradeEntry entry, Item item, string name)
+    {
+        using var id = ImRaii.PushId(entry.Id.ToString());
+        ImGui.TableNextRow();
+        ImGui.TableNextColumn();
+        ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
+        ConfigChanged |= Widgets.Checkbox("##enabled", ref entry.Enabled);
+
+        ImGui.TableNextColumn();
+        if (Svc.Texture.GetFromGameIcon(new GameIconLookup(item.Icon, hiRes: false))
+               .TryGetWrap(out var texture, out _))
+        {
+            ImGui.Image(texture.Handle, new Vector2(ImGui.GetFrameHeight()));
+            ImGui.SameLine();
+        }
+
+        ImGui.AlignTextToFramePadding();
+        Widgets.TextColored(entry.Enabled ? V2Palette.Text : V2Palette.TextDim, name);
+        GameItemTooltip.ShowOnHover(entry.Id);
+
+        ImGui.TableNextColumn();
+        ImGui.SetNextItemWidth(-1);
+        ConfigChanged |= ImGui.InputUInt("##amount", ref entry.Amount);
+
+        ImGui.TableNextColumn();
+        DrawTradeModeChip(entry);
+
+        if (retainerOptionsVisible)
+        {
+            ImGui.TableNextColumn();
+            ConfigChanged |= Widgets.Checkbox("##retainer", ref entry.UseRetainer);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(T("RetainerHelp"));
+        }
+
+        ImGui.TableNextColumn();
+        return Widgets.IconButton("remove", FontAwesomeIcon.Trash, null, ButtonKind.Ghost, ImGui.GetFrameHeight() / GlobalFontScale);
     }
 
     private void DrawItemTableHeader(List<TradeEntry> entries, string tradeTypeLabel)

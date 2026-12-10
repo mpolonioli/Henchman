@@ -34,7 +34,23 @@ public partial class TestyTrader
         server = new MultiboxServer(
                                     "TestyTrader",
                                     8,
-                                    (clientSession, _) => ServerSessionHandler(clientSession, token),
+                                    async (clientSession, _) =>
+                                    {
+                                        try
+                                        {
+                                            await ServerSessionHandler(clientSession, token);
+                                        }
+                                        catch (Exception ex) when (ex is not OperationCanceledException && !token.IsCancellationRequested)
+                                        {
+                                            var message = new TestyTraderMessage
+                                            {
+                                                Type = TestyTraderMessageType.ServerFailed,
+                                                ErrorMessage = ex.Message
+                                            };
+                                            await MessageHandler.WriteMessageAsync(clientSession.Pipe, CommandType.Feature, message.ToJson(), token);
+                                            throw;
+                                        }
+                                    },
                                     listener,
                                     token);
         try
@@ -97,6 +113,7 @@ public partial class TestyTrader
 
                             askDict = responseData.TradeList;
                             offerDict = responseData.OfferList;
+                            TaskLog.Debug($"Client {client.Id} offered {offerDict.Count} item types and requested {askDict.Count}. Checking stock and capacity.");
                             tradingWorld = responseData.TradingWorld;
                             var useRetainers = Configuration!.UseBossRetainers == true;
                             ProcessAskDict(ref askDict, includeRetainers: useRetainers);
@@ -125,13 +142,7 @@ public partial class TestyTrader
                                 var currentPosition = Player.Position;
                                 var currentTerritory = Player.TerritoryId;
                                 var currentWard = GetOutdoorHousingWard(currentTerritory);
-                                ErrorThrowIf(!Lifestream.ChangeWorld.Invoke(tradingWorld), $"Lifestream rejected the world change to {tradingWorld}.");
-                                await WaitUntilAsync(() => Lifestream.IsBusy.Invoke() || tradingWorld.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase),
-                                                     $"Waiting for world change to {tradingWorld} to start", token, TimeSpan.FromSeconds(30));
-                                await WaitWhileAsync(() => Lifestream.IsBusy.Invoke(), $"Waiting for world change to {tradingWorld}", token);
-                                await WaitUntilAsync(() => Player.Available && !Player.IsBusy && IsScreenAndPlayerReady() &&
-                                                           tradingWorld.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase),
-                                                     $"Waiting for arrival on {tradingWorld}", token, TimeSpan.FromSeconds(30));
+                                await ChangeWorldAsync(tradingWorld, token);
                                 if (currentWard > 0)
                                     await P!.Navigator.PathToHousingAsync(currentTerritory, currentPosition, currentWard, token);
                                 else
@@ -184,6 +195,20 @@ public partial class TestyTrader
                 }
             }
         }
+    }
+
+    internal static async Task ChangeWorldAsync(string world, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (world.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase)) return;
+
+        ErrorThrowIf(!Lifestream.ChangeWorld.Invoke(world), $"Lifestream rejected the world change to {world}.");
+        await WaitUntilAsync(() => Lifestream.IsBusy.Invoke() || world.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase),
+                             $"Waiting for world change to {world} to start", token, TimeSpan.FromSeconds(30));
+        await WaitWhileAsync(() => Lifestream.IsBusy.Invoke(), $"Waiting for world change to {world}", token);
+        await WaitUntilAsync(() => Player.Available && !Player.IsBusy && IsScreenAndPlayerReady() &&
+                                   world.Equals(Player.CurrentWorldName, StringComparison.InvariantCultureIgnoreCase),
+                             $"Waiting for arrival on {world}", token, TimeSpan.FromSeconds(30));
     }
 
     internal static unsafe int GetOutdoorHousingWard(uint territoryId)

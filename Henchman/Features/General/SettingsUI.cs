@@ -1,8 +1,6 @@
 using System.IO;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using FFXIVClientStructs.FFXIV.Client.Game.UI;
-using Lumina.Excel.Sheets;
 using Underlings.Configuration;
 using Underlings.Modules;
 using Action = System.Action;
@@ -31,32 +29,13 @@ internal class SettingsUI : ModuleUI
 
     public override bool LoginNeeded => false;
 
-    public override unsafe void Draw()
+    public override void Draw()
     {
         var configChanged = false;
 
         Widgets.Grid(2, 12f,
         [
                 width => Widgets.Card(T("SectionInterface"), () => Widgets.FieldRow(Label("UILanguage"), () => configChanged |= DrawLanguageCombo()), width),
-                width => Widgets.Card(T("SectionTravel"), () =>
-                                                          {
-                                                              configChanged |= Widgets.SwitchRow($"{T("UseMount")}##useMount", ref C.UseMount);
-                                                              configChanged |= Widgets.SwitchRow($"{T("UseMountRoulette")}##useMountRoulette", ref C.UseMountRoulette, child: true,
-                                                                                                 enabled: C.UseMount);
-                                                              Widgets.FieldRow(Label("Mount"), () =>
-                                                                                               {
-                                                                                                   if (ExcelSheetCombo<Mount>("##mount", out var selectedMount, s => s.GetRowOrDefault(C.MountId) is { } row
-                                                                                                                                                                       ? ToTitleCaseExtended(row
-                                                                                                                                                                                            .Singular.ExtractText(), Svc.ClientState.ClientLanguage)
-                                                                                                                                                                       : string.Empty, x => ToTitleCaseExtended(x.Singular.ExtractText(), Svc.ClientState.ClientLanguage), x => PlayerState.Instance()->IsMountUnlocked(x.RowId)))
-                                                                                                   {
-                                                                                                       C.MountId     = selectedMount.RowId;
-                                                                                                       configChanged = true;
-                                                                                                   }
-                                                                                               });
-                                                              Widgets.FieldRow(Label("MountDistance"), () => configChanged |= ImGui.InputInt("##mountForDistance", ref C.MinMountDistance), 140f);
-                                                              Widgets.FieldRow(Label("RunDistance"), () => configChanged |= ImGui.InputInt("##runForDistance", ref C.MinRunDistance), 140f);
-                                                          }, width),
                 width => Widgets.Card(T("SectionFinish"), () =>
                                                           {
                                                               configChanged |= Widgets.SwitchRow($"{Label("ReturnOnceDone")}##returnOnceDone", ref C.ReturnOnceDone);

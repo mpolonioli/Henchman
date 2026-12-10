@@ -30,7 +30,7 @@ internal class Chocobokeep : Module
 
     internal async Task UnlockChocobokeep(ChocobokeepData keep, CancellationToken token = default)
     {
-        await TravelToTerritory(keep.TerritoryId, keep.Location, token, keep.Id);
+        await P!.Navigator.PathToInteractableAsync(keep.TerritoryId, keep.Location, keep.Id, token);
         await InteractWithByBaseId(keep.Id, token);
         await WaitUntilAsync(() => TrySelectSpecificEntry(Svc.Data.GetExcelSheet<Addon>()
                                                              .GetRow(622)

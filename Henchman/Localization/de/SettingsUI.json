@@ -1,10 +1,5 @@
 {
   "HelpText":             "Allgemeine Einstellungen für alle implementierten Features.",
-  "UseMount":             "Reittier verwenden",
-  "UseMountRoulette":     "Reittier-Roulette verwenden",
-  "Mount":                "Reittier",
-  "MountDistance":        "Reittier ab Entfernung größer als:",
-  "RunDistance":          "Rennen ab Entfernung größer als:",
   "ReturnOnceDone":       "Nach Abschluss zurückkehren zu:",
   "AutoRotationPlugin":   "Auto-Rotations-Plugin:",
   "UseChocoboCompanion":  "Chocobo-Begleiter verwenden",
@@ -12,7 +7,6 @@
   "UILanguage":           "UI-Sprache:",
   "Description":          "Allgemeine Einstellungen für alle Funktionen.",
   "SectionInterface":     "Oberfläche",
-  "SectionTravel":        "Reisen",
   "SectionFinish":        "Nach Abschluss einer Funktion",
   "SectionCombat":        "Kampf",
   "ReturnDestination":    "Ziel"

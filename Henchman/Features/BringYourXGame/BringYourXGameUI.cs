@@ -152,7 +152,7 @@ public class BringYourXGameUI : ModuleUI<BringYourXGame, Configuration>
                                                                                .Name.ExtractText()))
                                                            .ToList();
         var counts = TerritoryGroupedByExpansionAndZone.Values
-                                                       .Select(x => SelectionCount(x.Values.SelectMany(e => e).ToList()))
+                                                       .Select(group => ExpansionSelectionCount(group.Values))
                                                        .ToList();
 
         Widgets.Segmented("##aRankExpansion", ref selectedExpansion, expansions, counts: counts);
@@ -205,6 +205,18 @@ public class BringYourXGameUI : ModuleUI<BringYourXGame, Configuration>
     }
 
     private string SelectionCount(List<uint> territories) => $"{territories.Count(Configuration.EnabledTerritoriesForARank.Contains)}/{territories.Count}";
+
+    private string ExpansionSelectionCount(IEnumerable<List<uint>> zones)
+    {
+        var enabled = 0;
+        var total = 0;
+        foreach (var territories in zones)
+        {
+            enabled += territories.Count(Configuration.EnabledTerritoriesForARank.Contains);
+            total += territories.Count;
+        }
+        return $"{enabled}/{total}";
+    }
 
     private bool DrawZoneCard(uint zoneId, List<uint> territories, float width)
     {
@@ -362,14 +374,25 @@ public class BringYourXGameUI : ModuleUI<BringYourXGame, Configuration>
                                     ImGui.TableHeadersRow();
                                 }
 
-                                foreach (var pos in rows)
+                                var clipper = new ImGuiListClipper();
+                                clipper.Begin(rows.Count);
+                                try
                                 {
-                                    var mapCoords = WorldToMap(pos.ToVector2(), map.OffsetX, map.OffsetY, map.SizeFactor);
-                                    ImGui.TableNextRow();
-                                    ImGui.TableNextColumn();
-                                    ImGui.TextUnformatted($"X: {pos.X} | Y: {pos.Y} | Z: {pos.Z}");
-                                    ImGui.TableNextColumn();
-                                    ImGui.TextUnformatted($"X: {mapCoords.X} | Y: {mapCoords.Y}");
+                                    while (clipper.Step())
+                                        for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                                        {
+                                            var pos = rows[i];
+                                            var mapCoords = WorldToMap(pos.ToVector2(), map.OffsetX, map.OffsetY, map.SizeFactor);
+                                            ImGui.TableNextRow();
+                                            ImGui.TableNextColumn();
+                                            ImGui.TextUnformatted($"X: {pos.X} | Y: {pos.Y} | Z: {pos.Z}");
+                                            ImGui.TableNextColumn();
+                                            ImGui.TextUnformatted($"X: {mapCoords.X} | Y: {mapCoords.Y}");
+                                        }
+                                }
+                                finally
+                                {
+                                    clipper.End();
                                 }
                             }, 0f, () => Widgets.TextMuted(rows.Count.ToString()));
     }

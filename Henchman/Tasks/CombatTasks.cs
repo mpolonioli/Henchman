@@ -21,7 +21,8 @@ internal static class CombatTasks
 {
     internal static bool HandlingHaters { get; private set; }
 
-    public static async Task ProcessHuntMarks(List<HuntMark> huntMarks, bool huntLog = false, int currentRank = 0, bool gcLog = false, CancellationToken token = default)
+    public static async Task ProcessHuntMarks(List<HuntMark> huntMarks, bool huntLog = false, int currentRank = 0, bool gcLog = false,
+                                              CancellationToken token = default, Func<CancellationToken, Task>? onBillMarkCompleted = null)
     {
         TaskLog.Debug("Process Hunt Marks");
         foreach (var mark in huntMarks)
@@ -30,15 +31,20 @@ internal static class CombatTasks
 
             if (mark.IsDuty) continue;
             if (C.SkipFateMarks && mark.FateId > 0) continue;
-            TaskLog.Debug($"Needed Kills: {(huntLog ? mark.GetOpenMonsterNoteKills : mark.GetOpenMobHuntKills)}");
+            int OpenKills() => huntLog ? mark.GetOpenMonsterNoteKills : mark.GetOpenMobHuntKills;
+            var neededKills = OpenKills();
+            TaskLog.Debug($"Needed Kills: {neededKills}");
+            if (neededKills <= 0) continue;
+            P!.Navigator.RequireAreaRouting();
 
             var         retries              = 0;
             KillResult? killResult           = KillResult.Default;
             var         gotKilledWhileDetour = false;
             mark.IsCurrentTarget = true;
-            while (retries < 3)
+            while (retries < 3 && OpenKills() > 0)
             {
                 TaskLog.Debug($"Try: {retries}");
+                var regularMark = mark.FateId == 0 && (huntLog || mark.GetMobHuntOrderRow.MobHuntReward.RowId % 4 != 3);
                 if (Player.TerritoryId != mark.TerritoryId)
                 {
                     if (mark.Positions.Count == 0)
@@ -47,43 +53,56 @@ internal static class CombatTasks
                         break;
                     }
 
-                    await TravelToTerritory(mark.TerritoryId, mark.Positions[0], token);
+                    // FATE data and the local ferry and dive checks need the player in the destination zone.
+                    if (mark.FateId > 0 || (regularMark && mark.TerritoryId is 137 or 138 or 613))
+                    {
+                        await WaitForHuntTravelReady(token);
+                        if (OpenKills() <= 0) break;
+                        if (Player.TerritoryId != mark.TerritoryId &&
+                            !await TryReachHuntArea(mark.TerritoryId, mark.Positions[0], 5f, token) &&
+                            Player.TerritoryId != mark.TerritoryId)
+                            await P.Navigator.PathToTerritoryAsync(mark.TerritoryId, token);
+                    }
                 }
 
-                await CheckChocobo(token);
+                var checkChocoboOnArrival = Player.TerritoryId != mark.TerritoryId;
+                if (!checkChocoboOnArrival) await CheckChocobo(token);
+                if (OpenKills() <= 0) break;
 
                 if (mark.FateId == 0)
                 {
-                    TaskLog.Verbose($"{mark.MobHuntRowId} | {mark.MobHuntSubRowId} | {mark.GetMobHuntOrderRow.MobHuntReward.RowId}");
-                    if (huntLog || (!huntLog && mark.GetMobHuntOrderRow.MobHuntReward.RowId % 4 != 3))
+                    if (regularMark)
                     {
                         if (mark.Positions.Count > 0)
                         {
-                            var distanceOrderedPositions = SortListByDistance([.. mark.Positions]);
+                            var distanceOrderedPositions = Player.TerritoryId == mark.TerritoryId
+                                ? SortListByDistance([.. mark.Positions])
+                                : new List<Vector3>(mark.Positions);
 
-                            for (var i = 0;;)
+                            for (var i = 0; distanceOrderedPositions.Count > 0 && OpenKills() > 0;)
                             {
                                 var markPosition = distanceOrderedPositions[i];
                                 TaskLog.Debug($"Trying position {i + 1}/{distanceOrderedPositions.Count} for {mark.Name}");
 
-                                if (Player.TerritoryId == 613)
+                                if (mark.TerritoryId == 613)
                                     await CrossRubySeaDomeIfNeeded(markPosition, token);
-                                else if (Player.TerritoryId == 138 && !Player.CanFly)
+                                else if (mark.TerritoryId == 138 && !Player.CanFly)
                                 {
-                                    if (markPosition.ToVector2()
-                                                    .IsWithinRadius(new Vector2(-300f, 600f), 300f))
+                                    var island = new Vector2(-300f, 600f);
+                                    if (markPosition.ToVector2().IsWithinRadius(island, 300f) &&
+                                        !Player.Position.ToVector2().IsWithinRadius(island, 300f))
                                     {
-                                        await MoveTo(new Vector3(317f, -36.2f, 351f), true, token);
+                                        await MoveTo(new Vector3(317f, -36.2f, 351f), token);
                                         await UseFerry(1003584, Lang.SelectStringWarpIsleOfUmbra, Lang.SelectYesnoPassageToIsleOfUmbra, "Isle of Umbra", token);
                                     }
                                 }
-                                else if (Player.TerritoryId == 137 && !Player.CanFly)
+                                else if (mark.TerritoryId == 137 && !Player.CanFly)
                                 {
                                     if (markPosition.X < 200f || markPosition.Z < 57f)
                                     {
                                         if (!IsAetheryteUnlocked(12) && Player.Position.ToVector2() is { X: > 200f, Y: > 57f })
                                         {
-                                            await MoveTo(new Vector3(346f, 33f, 93f), true, token);
+                                            await MoveTo(new Vector3(346f, 33f, 93f), token);
                                             await UseFerry(1003588, null, Lang.SelectYesnoPassageToRaincatcherGully, "Raincatcher Gully", token);
                                         }
                                     }
@@ -92,21 +111,29 @@ internal static class CombatTasks
                                         if (!IsAetheryteUnlocked(11) && (Player.Position.ToVector2() is { X: < 200f } || Player.Position.ToVector2() is { Y: < 57f }))
 
                                         {
-                                            await MoveTo(new Vector3(22, 34f, 225f), true, token);
+                                            await MoveTo(new Vector3(22, 34f, 225f), token);
                                             await UseFerry(1003589, null, Lang.SelectYesnoPassageToHiddenFalls, "Hidden Falls", token);
                                         }
                                     }
                                 }
 
-                                if (Vnavmesh.QueryMeshPointOnFloor.Invoke(markPosition with { Y = markPosition.Y + 5 }, false, 0.05f) is { } landablePosition &&
-                                    MathF.Abs(landablePosition.Y - markPosition.Y) <= 5f)
-                                    await MoveToArea(landablePosition, token);
-                                else
-                                    await MoveToArea(markPosition, token);
+                                killResult = KillResult.Unreachable;
+                                if (await TryReachHuntArea(mark.TerritoryId, markPosition, 5f, token))
+                                {
+                                    if (checkChocoboOnArrival)
+                                    {
+                                        await CheckChocobo(token);
+                                        checkChocoboOnArrival = false;
+                                    }
+                                    killResult = await KillCountedHuntMark(mark, huntLog, currentRank, gcLog, token);
+                                }
+                                if (killResult == KillResult.Unreachable)
+                                {
+                                    distanceOrderedPositions.RemoveAt(i);
+                                    if (i >= distanceOrderedPositions.Count) i = 0;
+                                    continue;
+                                }
 
-                                await WaitForPathToSettle("Wait for moving to Area", token);
-
-                                killResult = await KillCountedHuntMark(mark, huntLog, currentRank, gcLog, token);
                                 if (killResult == KillResult.Success)
                                     break;
 
@@ -129,8 +156,9 @@ internal static class CombatTasks
                     }
                     else if (mark.Positions.Count > 0)
                     {
-                        if (!await RoamUntilTargetNearby(mark.Positions, mark.BNpcNameRowId, gotKilledWhileDetour, C.DetourForARanks,
-                                                         $"Searching for B-rank {mark.Name}", token: token))
+                        if (!await RoamUntilTargetNearby(mark.TerritoryId, mark.Positions, mark.BNpcNameRowId, gotKilledWhileDetour, C.DetourForARanks,
+                                                         $"Searching for B-rank {mark.Name}", HuntScanRadius(C.DetourForARanks && !gotKilledWhileDetour),
+                                                         token, checkChocoboOnArrival))
                         {
                             gotKilledWhileDetour = true;
                             retries++;
@@ -138,7 +166,7 @@ internal static class CombatTasks
                         }
 
                         killResult = await KillCountedHuntMark(mark, huntLog, currentRank, gcLog, token);
-                        if (killResult == KillResult.Success)
+                        if (killResult is KillResult.Success or KillResult.Unreachable)
                             break;
 
                         if (killResult == KillResult.Died) retries++;
@@ -153,16 +181,10 @@ internal static class CombatTasks
                         fatePosition = FateManager.Instance()->GetFateById((ushort)mark.FateId)->Location;
                     }
 
-                    if (Vnavmesh.QueryMeshPointOnFloor.Invoke(fatePosition with { Y = fatePosition.Y + 20 }, false, 0.05f) is { } landableFatePosition &&
-                        MathF.Abs(landableFatePosition.Y - fatePosition.Y) <= 5f)
-                        await MoveToArea(landableFatePosition, token);
-                    else
-                        await MoveToArea(fatePosition, token);
-
-                    await WaitForPathToSettle("Wait for walking to Area", token);
+                    if (!await TryReachHuntArea(mark.TerritoryId, fatePosition, 20f, token)) break;
 
                     killResult = await KillCountedHuntMark(mark, huntLog, currentRank, gcLog, token);
-                    if (killResult == KillResult.Success)
+                    if (killResult is KillResult.Success or KillResult.Unreachable)
                         break;
 
                     if (killResult == KillResult.Died) retries++;
@@ -170,6 +192,29 @@ internal static class CombatTasks
             }
 
             mark.IsCurrentTarget = false;
+            if (onBillMarkCompleted is not null && mark.IsMobHuntMarkComplete)
+                await onBillMarkCompleted(token);
+        }
+    }
+
+    private static async Task<bool> TryReachHuntArea(uint territory, Vector3 position, float probeHeight, CancellationToken token)
+    {
+        await WaitForHuntTravelReady(token);
+        P!.Navigator.RequireAreaRouting();
+        if (Player.TerritoryId == territory &&
+            Vnavmesh.QueryMeshPointOnFloor.Invoke(position with { Y = position.Y + probeHeight }, false, 0.05f) is { } floor &&
+            MathF.Abs(floor.Y - position.Y) <= 5f)
+            position = floor;
+
+        try
+        {
+            await P.Navigator.PathToAreaAsync(territory, position, 50f, token, includeHeight: true);
+            return true;
+        }
+        catch (InvalidOperationException error) when (!token.IsCancellationRequested)
+        {
+            TaskLog.Warning($"Skipping unreachable hunt area at {position}: {error.Message}");
+            return false;
         }
     }
 
@@ -204,7 +249,9 @@ internal static class CombatTasks
                 : [new(203.9f, -160.1f, 121.9f), new(201f, -162f, 118f), outside];
         try
         {
-            Vnavmesh.PathMoveTo.Invoke(crossing, Svc.Condition[ConditionFlag.Diving] || (Player.Mounted && Player.CanFly));
+            var policy = P!.Navigator.GetMovementPolicy();
+            Vnavmesh.PathMoveTo.Invoke(crossing, Svc.Condition[ConditionFlag.Diving] ||
+                (policy.UseMount && policy.UseFlight && Player.Mounted && Player.CanFly));
             await WaitUntilAsync(IsTransitioning, "Wait for Ruby Sea dome crossing", token, TimeSpan.FromSeconds(10));
         }
         finally
@@ -354,11 +401,20 @@ internal static class CombatTasks
                 }
             }
 
-            if (await GetNearestMobByNameId(huntMark.BNpcNameRowId, true, token) is not { } targetedMark)
-                return KillResult.NoSpawns;
+            try
+            {
+                if (await GetNearestMobByNameId(huntMark.BNpcNameRowId, true, token) is not { } targetedMark)
+                    return KillResult.NoSpawns;
 
-            if (!await KillTargetInternal(huntMark, targetedMark, true, huntLog, openKills, token: token))
-                return KillResult.Died;
+                if (!await KillTargetInternal(huntMark, targetedMark, true, huntLog, openKills, token: token))
+                    return KillResult.Died;
+            }
+            catch (Vnavmesh.CandidatePathsUnavailableException error)
+            {
+                token.ThrowIfCancellationRequested();
+                TaskLog.Warning($"Skipping the current hunt position for {huntMark.Name}. {error.Message}");
+                return KillResult.Unreachable;
+            }
 
             await WaitUntilAsync(() => openKills !=
                                        (huntLog
@@ -399,10 +455,9 @@ internal static class CombatTasks
         var       mobName    = mob.Name.TextValue;
         using var scope      = new TaskDescriptionScope($"Killing Mob: {mobName}");
 
-        if (Player.DistanceTo(mob.Position) >= C.MinMountDistance && !mob.IsInAttackRange())
-            await Mount(token);
-        if (!await MoveToMovingObject(mob, recheckPosition: true, token: token)) return false;
-        await DismountNearTarget(mob, token);
+        if (!mob.IsInAttackRange())
+            await MountForMovement(mob.Position, token);
+        if (!await ApproachCombatTarget(mob, token)) return false;
         Svc.Targets.Target = mob;
         using var automation = CombatAutomation.Acquire(C.AutoRotationPlugin);
         TaskLog.Debug($"Targeted Hunt Mark: {mobName} ({mob.Position})");
@@ -502,8 +557,7 @@ internal static class CombatTasks
                 {
                     if (hater.IsDead) continue;
                     Svc.Targets.Target = hater;
-                    if (!await MoveToMovingObject(hater, recheckPosition: true, token: token)) return (killedRegistered, true);
-                    await DismountNearTarget(hater, token);
+                    if (!await ApproachCombatTarget(hater, token)) return (killedRegistered, true);
                     using var automation = CombatAutomation.Acquire(C.AutoRotationPlugin);
                     if (!await IsTargetDead(hater, token)) return (killedRegistered, true);
                 }
@@ -536,8 +590,7 @@ internal static class CombatTasks
             using var scope = new TaskDescriptionScope($"Killing Hater: {hater.Name}");
             if (hater.IsDead) continue;
             Svc.Targets.Target = hater;
-            if (!await MoveToMovingObject(hater, recheckPosition: true, token: token)) return (killedRegistered, true);
-            await DismountNearTarget(hater, token);
+            if (!await ApproachCombatTarget(hater, token)) return (killedRegistered, true);
             using var automation = CombatAutomation.Acquire(C.AutoRotationPlugin);
             if (!await IsTargetDead(hater, token)) return (killedRegistered, true);
             await Task.Delay(GeneralDelayMs * 2, token);

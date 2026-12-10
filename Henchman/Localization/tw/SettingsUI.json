@@ -1,10 +1,5 @@
 {
   "HelpText":              "所有已實作功能所使用的一般設定。",
-  "UseMount":              "使用坐騎",
-  "UseMountRoulette":      "使用坐騎輪盤",
-  "Mount":                 "坐騎",
-  "MountDistance":         "距離大於此值時使用坐騎：",
-  "RunDistance":           "距離大於此值時奔跑：",
   "ReturnOnceDone":        "功能完成後返回：",
   "AutoRotationPlugin":    "自動連招插件：",
   "UseChocoboCompanion":   "使用陸行鳥同伴",
@@ -12,7 +7,6 @@
   "UILanguage":            "介面語言：",
   "Description":           "所有功能共用的一般設定。",
   "SectionInterface":      "介面",
-  "SectionTravel":         "移動",
   "SectionFinish":         "功能結束時",
   "SectionCombat":         "戰鬥",
   "ReturnDestination":     "返回地點"

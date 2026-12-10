@@ -346,7 +346,7 @@ public class MultiboxServer
         }
         catch (Exception ex)
         {
-            VerboseSpecific("MultiboxServer", $"Turn processing failed for client {client.Id}: {ex}");
+            Log.Error(ex, $"[MultiboxServer] Turn processing failed for client {client.Id}.");
             return new TurnResult(false, "Turn processing failed.");
         }
     }
@@ -384,7 +384,7 @@ public class MultiboxServer
             string            reason,
             CancellationToken token = default)
     {
-        VerboseSpecific("MultiboxServer", $"Disconnecting client {client.Id}: {reason}");
+        Log.Debug($"[MultiboxServer] Disconnecting client {client.Id}: {reason}");
 
         try
         {

@@ -434,13 +434,13 @@ public partial class BumpOnALog : Module
         switch (playerGC)
         {
             case 1 when Svc.ClientState.TerritoryType == 128:
-                await MoveTo(new Vector3(93f, 40f, 74f), false, token);
+                await MoveTo(new Vector3(93f, 40f, 74f), token);
                 break;
             case 2 when Svc.ClientState.TerritoryType == 132:
-                await MoveTo(new Vector3(-68f, -0.5f, -7f), false, token);
+                await MoveTo(new Vector3(-68f, -0.5f, -7f), token);
                 break;
             case 2 when Svc.ClientState.TerritoryType == 130:
-                await MoveTo(new Vector3(-142f, 4f, -105f), false, token);
+                await MoveTo(new Vector3(-142f, 4f, -105f), token);
                 break;
             default:
                 Lifestream.ExecuteCommand.Invoke("gc");

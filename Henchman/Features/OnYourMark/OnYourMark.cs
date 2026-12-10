@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using Henchman.Data;
 using Henchman.Models;
 using Lumina.Excel.Sheets;
@@ -20,13 +21,25 @@ public class OnYourMark : Module
 
     internal async Task Start(CancellationToken token = default)
     {
-        if (!IsCombat(Player.ClassJob.RowId))
+        var config = Configuration;
+        if (config is not { ChangeJobOnStart: true } && !IsCombat(Player.ClassJob.RowId))
         {
             Chat.Warning("You do not have equipped a combat class!");
             return;
         }
 
         if (!AutoRotation.CheckForAvailability(C.AutoRotationPlugin)) return;
+        if (config is { ChangeJobOnStart: true })
+            await EquipStartupJob(config.StartupJob, token);
+
+        Func<CancellationToken, Task>? onBillMarkCompleted = null;
+        if (config is { UseKnightshopper: true })
+        {
+            if (KnightshopperIpc.IsAvailable)
+                onBillMarkCompleted = purchaseToken => KnightshopperIpc.BuySelectedListAsync(KnightshopperIpc.HuntCurrencyId, purchaseToken);
+            else
+                Chat.Warning("On Your Mark needs Knightshopper purchase API 6 or newer to buy from The Hunt list.");
+        }
 
         var mobHuntOrderType = GetCorrectedMobHuntOrderTypes()
                .ToList();
@@ -40,17 +53,39 @@ public class OnYourMark : Module
             await Task.Delay(GeneralDelayMs * 12, token);
         }
         else
-            await ProcessBills(mobHuntOrderType.GetEnumerator(), token);
+            await ProcessBills(mobHuntOrderType.GetEnumerator(), onBillMarkCompleted, token);
 
         if (AcceptanceHack)
             await GetNewBillsHack(token);
         else
             await GetNewBills(mobHuntOrderType.GetEnumerator(), token);
-        await ProcessBills(mobHuntOrderType.GetEnumerator(), token);
+        await ProcessBills(mobHuntOrderType.GetEnumerator(), onBillMarkCompleted, token);
         await Lifestream.LifestreamReturn(C.ReturnTo, C.ReturnOnceDone, token);
     }
 
-    private async Task ProcessBills(List<MobHuntOrderType>.Enumerator mobHuntOrderTypeEnumerator, CancellationToken token = default)
+    private static async Task EquipStartupJob(uint jobId, CancellationToken token)
+    {
+        if (Svc.Data.GetExcelSheet<ClassJob>().GetRowOrDefault(jobId) is not { RowId: > 0 } job || !IsCombat(jobId))
+            throw new InvalidOperationException("Select a combat job in On Your Mark's settings.");
+
+        var name = job.Name.ExtractText();
+        await WaitUntilAsync(() => Player.Available && !Player.IsBusy && IsScreenAndPlayerReady(),
+                             "Wait to equip hunt gearset", token, TimeSpan.FromSeconds(15));
+        token.ThrowIfCancellationRequested();
+        ErrorThrowIf(!ChangeToHighestGearsetForClassJobId(jobId, out var gearsetId), $"No saved gearset for {name}.");
+        await WaitUntilAsync(() => IsStartupGearsetEquipped(jobId, gearsetId) && !Player.IsBusy && IsScreenAndPlayerReady(),
+                             $"Equip hunt gearset for {name}", token, TimeSpan.FromSeconds(15));
+    }
+
+    private static unsafe bool IsStartupGearsetEquipped(uint jobId, int gearsetId)
+    {
+        var module = RaptureGearsetModule.Instance();
+        return Player.Available && Player.ClassJob.RowId == jobId &&
+               module != null && module->CurrentGearsetIndex == gearsetId;
+    }
+
+    private async Task ProcessBills(List<MobHuntOrderType>.Enumerator mobHuntOrderTypeEnumerator,
+                                    Func<CancellationToken, Task>? onBillMarkCompleted, CancellationToken token)
     {
         TaskLog.Verbose("--------------- HUNT BILLs ---------------");
         mobHuntOrderTypeEnumerator.MoveNext();
@@ -124,18 +159,22 @@ public class OnYourMark : Module
                     foreach (var mob in mobHuntTargets)
                     {
                         TaskLog.Verbose($"Mob: {mob.Target.Value.Name.Value.RowId} {mob.Target.Value.Name.Value.Singular.ExtractText()}");
-                        if (GetHuntMarkForExpansion(mob.Target.Value.Name.Value.RowId, expansion.RowId) is { } tempMark)
+                        if (GetHuntMarkForExpansion(mob.Target.Value.Name.Value.RowId, expansion.RowId) is { } sourceMark)
                         {
-                            tempMark.NeededKills       = mob.NeededKills;
-                            tempMark.MobHuntRowId      = (byte)currentMobHuntType.RowId;
-                            tempMark.MobHuntSubRowId   = (byte)mob.SubrowId;
-                            tempMark.MobHuntOrderRowId = obtainedOrderRowId;
-                            TaskLog.Verbose($"Open Kills: {tempMark.GetOpenMobHuntKills.ToString()}");
-                            if (tempMark.GetOpenMobHuntKills == 0) continue;
+                            var mark = new HuntMark(sourceMark)
+                            {
+                                TargetStateSource  = sourceMark,
+                                NeededKills        = mob.NeededKills,
+                                MobHuntRowId       = (byte)currentMobHuntType.RowId,
+                                MobHuntSubRowId    = (byte)mob.SubrowId,
+                                MobHuntOrderRowId  = obtainedOrderRowId
+                            };
+                            var openKills = mark.GetOpenMobHuntKills;
+                            TaskLog.Verbose($"Open Kills: {openKills}");
+                            if (openKills == 0) continue;
 
-
-                            huntTargets.Add(tempMark);
-                            TaskLog.Verbose($"Adding: {tempMark.Name}");
+                            huntTargets.Add(mark);
+                            TaskLog.Verbose($"Adding: {mark.Name}");
                         }
                     }
                 }
@@ -150,7 +189,7 @@ public class OnYourMark : Module
         var orderedMarks = huntTargets.OrderBy(x => x.FateId)
                                       .ThenBy(x => x.TerritoryId)
                                       .ToList();
-        await ProcessHuntMarks(orderedMarks, token: token);
+        await ProcessHuntMarks(orderedMarks, token: token, onBillMarkCompleted: onBillMarkCompleted);
     }
 
     private async Task GetNewBills(List<MobHuntOrderType>.Enumerator mobHuntOrderTypeEnumerator, CancellationToken token = default)

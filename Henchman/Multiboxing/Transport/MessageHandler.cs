@@ -39,7 +39,7 @@ public static class MessageHandler
 
             if (payloadLength < 0 || payloadLength > 10_000_000)
             {
-                TaskLog.Verbose("Invalid payload length detected. Aborting.");
+                Log.Warning($"[MessageReader] Invalid payload length {payloadLength}. Closing the message reader.");
                 return null;
             }
 
@@ -63,17 +63,17 @@ public static class MessageHandler
         }
         catch (IOException ex) when (ex.Message == "Stream closed during read")
         {
-            VerboseSpecific("MessageReader", "Remote closed stream during read.");
+            Log.Debug("[MessageReader] Remote closed stream during read.");
             return null;
         }
         catch (IOException ex)
         {
-            VerboseSpecific("MessageReader", $"Stream I/O error while reading: {ex.Message}");
+            Log.Error(ex, "[MessageReader] Stream I/O error while reading.");
             return null;
         }
         catch (Exception ex)
         {
-            VerboseSpecific("MessageReader", $"ReadMessageAsync failed: {ex}");
+            Log.Error(ex, "[MessageReader] Failed to read a message.");
             return null;
         }
     }
@@ -124,11 +124,11 @@ public static class MessageHandler
         }
         catch (IOException ioEx)
         {
-            VerboseSpecific("MessageWriter", $"Stream I/O error: {ioEx.Message}");
+            Log.Error(ioEx, $"[MessageWriter] Stream I/O error sending {commandType}.");
         }
         catch (Exception ex)
         {
-            VerboseSpecific("MessageWriter", $"Unexpected error in WriteMessageAsync: {ex}");
+            Log.Error(ex, $"[MessageWriter] Failed to send {commandType}.");
         }
     }
 

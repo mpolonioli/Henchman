@@ -30,7 +30,8 @@ public partial class TestyTrader : Module
         ClientFinished,
         ServerFinished,
         TradeProposal,
-        Prepared
+        Prepared,
+        ServerFailed
     }
 
     private readonly Cached<List<OfflineCharacterData>> charactersCache = new(
@@ -50,12 +51,20 @@ public partial class TestyTrader : Module
         client = new MultiboxClient(connection, (stream, incomingMessageQueue, _) => ClientSessionHandler(stream, incomingMessageQueue, token), characters, token);
 
 
-        await client.StartAsync();
+        try
+        {
+            await client.StartAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !token.IsCancellationRequested)
+        {
+            Svc.Chat.PrintError($"[TestyTrader] {ex.Message}");
+            throw;
+        }
     }
 
-    internal List<MultiboxClient.CharacterData> GetEnabledCharacters(Configuration configuration) =>
+    internal List<MultiboxClient.CharacterData> GetEnabledCharacters(Configuration configuration, IReadOnlyList<OfflineCharacterData>? roster = null) =>
             configuration.TestyTraderARSupport && SubscriptionManager.IsInitialized(IPCNames.AutoRetainer)
-                ? GetCurrentARCharacterData().Where(x => configuration.EnableCharacterForTrade.GetValueOrDefault(x.CID))
+                ? (roster ?? GetCurrentARCharacterData()).Where(x => configuration.EnableCharacterForTrade.GetValueOrDefault(x.CID))
                                              .Select(c => new MultiboxClient.CharacterData(c.Name, c.World)).ToList()
                 : configuration.TestyTraderImportedCharacters.Where(x => x.Enabled)
                                .Select(c => new MultiboxClient.CharacterData(c.Name, Svc.Data.GetExcelSheet<World>().GetRow(c.WorldId).Name.ExtractText()))
@@ -99,7 +108,9 @@ public partial class TestyTrader : Module
                             TestyTraderTasks.LimitCrystalsToReceiverSpace(tradeDict, responseData.CrystalInventory);
                             TestyTraderTasks.LimitCrystalsToReceiverSpace(askDict, TestyTraderTasks.GetCrystalInventory());
                             await RetainerStorage.PrepareAsync(tradeDict, [], receipts, Configuration!, token);
-                            TaskLog.Verbose($"Calculated trades - trade: {tradeDict.Count} | ask: {askDict.Count}");
+                            TaskLog.Debug($"Trade plan after crystal limits and retainer preparation. " +
+                                          $"Offering ({tradeDict.Count}): [{string.Join(", ", tradeDict)}]. " +
+                                          $"Requesting ({askDict.Count}): [{string.Join(", ", askDict)}].");
                             var tradeDone = tradeDict.Count == 0;
                             var askDone   = askDict.Count   == 0;
 
@@ -158,6 +169,8 @@ public partial class TestyTrader : Module
 
                         if (responseData.Type == TestyTraderMessageType.ServerFinished)
                             return;
+                        if (responseData.Type == TestyTraderMessageType.ServerFailed)
+                            throw new InvalidOperationException($"Boss stopped the trade. {responseData.ErrorMessage}");
                         break;
                     case CommandType.RPC:
                         if (tradeDict.Count == 0 && askDict.Count == 0)
@@ -197,10 +210,9 @@ public partial class TestyTrader : Module
                         break;
                 }
             }
-            catch (Exception e)
+            catch (ChannelClosedException ex) when (!token.IsCancellationRequested)
             {
-                InternalTaskError(e.ToString());
-                return;
+                throw new InvalidOperationException("The connection to the Boss closed before the trade finished. Check the Boss log for details.", ex);
             }
         }
     }
@@ -241,6 +253,8 @@ public partial class TestyTrader : Module
                 var statusData = message.data.FromJson<TestyTraderMessage>();
                 switch (statusData.Type)
                 {
+                    case TestyTraderMessageType.ServerFailed:
+                        throw new InvalidOperationException($"Boss stopped the trade. {statusData.ErrorMessage}");
                     case TestyTraderMessageType.ServerStatusCheck:
                     {
                         var serverDone = statusData.IsTradeDone;
@@ -299,7 +313,12 @@ public partial class TestyTrader : Module
 
         var activePlan = Configuration!.GetActivePlan();
         if (activePlan == null)
+        {
+            TaskLog.Debug("No active trade plan.");
             return;
+        }
+
+        TaskLog.Debug($"Active trade plan has {activePlan.Entries.Count(entry => entry.Enabled)} enabled rows out of {activePlan.Entries.Count}.");
 
         foreach (var entry in activePlan.Entries)
         {
@@ -316,15 +335,17 @@ public partial class TestyTrader : Module
                         possibleAmount = (int)RetainerStorage.LiveCount(entry.Id);
                         possibleAmount += (int)Math.Min(int.MaxValue - possibleAmount, RetainerStorage.StoredCount(entry.Id));
                     }
-                    if (possibleAmount == 0 || entry.Amount == 0) continue;
-                    tradeList.Add(entry.Id, (uint)Math.Min(possibleAmount, entry.Amount));
+                    var offer = possibleAmount == 0 || entry.Amount == 0 ? 0u : (uint)Math.Min(possibleAmount, entry.Amount);
+                    TaskLog.Debug($"Give item {entry.Id}: requested={entry.Amount}, available={possibleAmount}, offer={offer}.");
+                    if (offer > 0) tradeList.Add(entry.Id, offer);
                     break;
                 }
                 case TradeMode.Keep:
                 {
                     var possibleAmount = InventoryHelper.GetInventoryItemCount(baseId, isHq, Configuration.IncludeArmory);
-                    if (possibleAmount == 0) continue;
-                    if (possibleAmount > entry.Amount) tradeList.Add(entry.Id, (uint)(possibleAmount - entry.Amount));
+                    var offer = possibleAmount > entry.Amount ? (uint)(possibleAmount - entry.Amount) : 0u;
+                    TaskLog.Debug($"Keep item {entry.Id}: reserve={entry.Amount}, available={possibleAmount}, offer={offer}.");
+                    if (offer > 0) tradeList.Add(entry.Id, offer);
                     break;
                 }
                 case TradeMode.AskUntil:
@@ -362,5 +383,6 @@ public partial class TestyTrader : Module
         public Dictionary<uint, int>  CrystalInventory { get; init; } = [];
         public TestyTraderMessageType Type         { get; init; }
         public string?                TradingWorld { get; init; }
+        public string?                ErrorMessage { get; init; }
     }
 }

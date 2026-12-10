@@ -3,6 +3,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Components;
 using Dalamud.Interface.Utility.Raii;
+using Henchman.Helpers;
 using Lumina.Excel.Sheets;
 using Underlings.GameHelpers;
 using Underlings.Keybinds;
@@ -21,6 +22,8 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                .DistinctBy(x => x.Name.ExtractText())
                .ToDictionary(x => x.Name.ExtractText(), x => x);
 
+    private IReadOnlyList<OfflineCharacterData>? roster;
+    private IReadOnlyList<OfflineCharacterData> fisherRoster = [];
     private readonly Table<OfflineCharacterData> ARTable;
     private readonly TableReorderable<BoatCharacter, Guid> manualTable;
     private BoatCharacter? characterToRemove;
@@ -38,21 +41,16 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                                                   "##ARFisherTable",
                                                   new List<TableColumn<OfflineCharacterData>>
                                                   {
-                                                          new("##Enabled", Alignment: ColumnAlignment.Center, Width: 35, DrawCustom: (x, index) =>
-                                                                                                                                     {
-                                                                                                                                         if (!Configuration.EnableCharacterForOCFishing.TryAdd(x.CID, false))
-                                                                                                                                         {
-                                                                                                                                             var isEnabled = Configuration.EnableCharacterForOCFishing[x.CID];
-                                                                                                                                             ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
-                                                                                                                                             if (Widgets.Checkbox($"##ocFishing{x.CID}", ref isEnabled))
-                                                                                                                                             {
-                                                                                                                                                 Configuration.EnableCharacterForOCFishing[x.CID] = isEnabled;
-                                                                                                                                                 ConfigChanged                                    = true;
-                                                                                                                                             }
-                                                                                                                                         }
-                                                                                                                                         else
-                                                                                                                                             ConfigChanged = true;
-                                                                                                                                     }),
+                                                          new("##Enabled", Alignment: ColumnAlignment.Center, Width: 35, DrawCustom: (character, _) =>
+                                                          {
+                                                              var enabled = Configuration.EnableCharacterForOCFishing.GetValueOrDefault(character.CID);
+                                                              ImGui.SetCursorPosY(ImGui.GetCursorPosY() + ImGui.GetStyle().FramePadding.Y);
+                                                              if (Widgets.Checkbox($"##ocFishing{character.CID}", ref enabled))
+                                                              {
+                                                                  Configuration.EnableCharacterForOCFishing[character.CID] = enabled;
+                                                                  ConfigChanged = true;
+                                                              }
+                                                          }),
                                                           new("Name", x => x.Name, 135, FilterType.String, ColumnAlignment.Center),
                                                           new("World", x => x.World, 90, FilterType.MultiSelect, ColumnAlignment.Center),
                                                           new("DataCenter", x => Worlds[x.World].DataCenterName(), 90, FilterType.MultiSelect, ColumnAlignment.Center),
@@ -60,10 +58,26 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                                                                            .ToString(), 35, Alignment: ColumnAlignment.Center),
                                                           new("Inv.", x => x.InventorySpace.ToString(), 75, Alignment: ColumnAlignment.Center)
                                                   },
-                                                  () => Feature.GetCurrentARCharacterData(),
+                                                  ReadFisherRoster,
                                                   x => x.CID == Player.CID
-                                                 );
+                                                 )
+        {
+            ClipRows = true,
+            PrepareRow = character => ConfigChanged |= Configuration.EnableCharacterForOCFishing.TryAdd(character.CID, false)
+        };
         manualTable = CreateManualTable();
+    }
+
+    private IReadOnlyList<OfflineCharacterData> ReadFisherRoster()
+    {
+        var characters = AutoRetainerUiRoster.Read();
+        if (!ReferenceEquals(roster, characters))
+        {
+            fisherRoster = characters.Where(x => x.ClassJobLevelArray[17] >= 1)
+                                     .OrderBy(x => x.ClassJobLevelArray[17]).ToArray();
+            roster = characters;
+        }
+        return fisherRoster;
     }
 
     public sealed override Configuration   Configuration { get; init; }
@@ -235,7 +249,7 @@ internal class OnABoatUI : ModuleUI<OnABoat, Configuration>
                                                                                                    characterToRemove = x;
                                                                                            })
             ],
-            () => Configuration.GetManualCharacters().ToArray(),
+            () => Configuration.GetManualCharacters(),
             x => x.Id,
             x => Configuration.GetManualCharacters().FindIndex(h => h.Id == x.Id),
             MoveManualCharacter,
